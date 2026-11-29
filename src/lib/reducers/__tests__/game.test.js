@@ -283,6 +283,56 @@ describe('reduce — updateCursor', () => {
   });
 });
 
+describe('reduce — ephemeral events leave the clock alone', () => {
+  // updateCursor/addPing are broadcast but never persisted, so a reload never
+  // sees them. Live and reloaded clocks only agree if they don't tick.
+  const cellAt = (timestamp) => ({
+    type: 'updateCell',
+    timestamp,
+    params: {cell: {r: 0, c: 0}, value: 'X', id: 'user1'},
+  });
+  const cursorAt = (timestamp) => ({
+    type: 'updateCursor',
+    timestamp,
+    params: {cell: {r: 0, c: 1}, id: 'user1', timestamp},
+  });
+  const pingAt = (timestamp) => ({
+    type: 'addPing',
+    timestamp,
+    params: {cell: {r: 0, c: 1}, id: 'user1', timestamp},
+  });
+
+  it('gives the same total with or without cursor events across a long gap', () => {
+    const gap = MAX_CLOCK_INCREMENT + 30000;
+    const persisted = [cellAt(2000), cellAt(2000 + gap)];
+    const live = [cellAt(2000), cursorAt(2000 + gap / 3), pingAt(2000 + (2 * gap) / 3), cellAt(2000 + gap)];
+
+    const reloaded = persisted.reduce((g, e) => reduce(g, e), makeGame());
+    const connected = live.reduce((g, e) => reduce(g, e), makeGame());
+
+    expect(reloaded.clock.totalTime).toBe(MAX_CLOCK_INCREMENT);
+    expect(connected.clock.totalTime).toBe(reloaded.clock.totalTime);
+  });
+
+  it('does not unpause a paused clock', () => {
+    let game = makeGame();
+    game = reduce(game, cellAt(2000));
+    game = reduce(game, {type: 'updateClock', timestamp: 3000, params: {action: 'pause'}});
+    game = reduce(game, cursorAt(4000));
+    expect(game.clock.paused).toBe(true);
+    game = reduce(game, pingAt(5000));
+    expect(game.clock.paused).toBe(true);
+    expect(game.clock.totalTime).toBe(1000);
+  });
+
+  it('still applies the cursor itself', () => {
+    const before = reduce(makeGame(), cellAt(2000));
+    const after = reduce(before, cursorAt(3000));
+    expect(after.cursors).toHaveLength(1);
+    expect(after.clock).toBe(before.clock);
+  });
+});
+
 describe('reduce — unknown action type', () => {
   it('returns game unchanged', () => {
     const game = makeGame();

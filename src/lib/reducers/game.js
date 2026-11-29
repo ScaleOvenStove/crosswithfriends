@@ -408,6 +408,15 @@ const checkSolved = (game) => ({
   solved: isSolved(game),
 });
 
+// Events the server broadcasts but never persists (EPHEMERAL_EVENT_TYPES in
+// server/SocketManager.ts). They must not touch the clock at all: a live
+// client sees them and a reloaded one does not, so letting them tick would
+// make the two disagree. Cursor moves during a long think would split one gap
+// into several that each slip under MAX_CLOCK_INCREMENT, counting time live
+// that the reloaded history caps — and one arriving while paused would
+// unpause the clock on screens that happened to be connected.
+const CLOCK_INVISIBLE_TYPES = new Set(['updateCursor', 'addPing']);
+
 export const reduce = (game, action, options = {}) => {
   const {timestamp, type, params} = action;
   if (!(type in reducers)) {
@@ -424,7 +433,7 @@ export const reduce = (game, action, options = {}) => {
       : (type === 'updateClock' && params && params.action === 'pause') || type === 'create' || result.solved;
     if (options.isOptimistic) {
       result = incrementOptimisticCounter(result);
-    } else {
+    } else if (!CLOCK_INVISIBLE_TYPES.has(type)) {
       result = tick(result, timestamp, isPause);
     }
   } catch (_e) {
