@@ -3,7 +3,7 @@
 import {RoomEvent} from '@shared/roomEvents';
 import * as Sentry from '@sentry/node';
 import {Server} from 'socket.io';
-import {addGameEvent, gameExists, GameEvent, getGameEvents} from './model/game';
+import {addGameEvent, gameExists, GameEvent, getGameEvents, getGameEventsSince} from './model/game';
 import {addRoomEvent, getRoomEvents} from './model/room';
 import {verifyAccessToken} from './auth/jwt';
 import {
@@ -212,32 +212,36 @@ class SocketManager {
         }
       });
 
+      // Shared gate for the history reads below. Returns an error string to
+      // ack with, or null when the socket may read this game's history.
+      const historyReadError = async (gid: unknown): Promise<string | null> => {
+        if (typeof gid !== 'string' || !gid) return 'invalid gid';
+        // Require room membership so banned/locked clients can't read
+        // game history by calling this directly after a rejected
+        // join_game.
+        if (!socket.rooms.has(`game-${gid}`)) return 'not in game';
+        // Re-check ban on every read: room membership alone isn't enough
+        // because kicks happen after join_game (the socket is already in
+        // the room) and a malicious/modified client can ignore the
+        // 'kicked' broadcast and keep calling this to read history.
+        // The /kick handler also evicts the socket from the room
+        // server-side, but this gate is the durable one.
+        if (
+          await isIdentityBanned(gid, {
+            userId: socket.data.authUser?.userId,
+            dfacId: socket.data.dfacId,
+          })
+        ) {
+          return 'banned';
+        }
+        return null;
+      };
+
       socket.on('sync_all_game_events', async (gid, ack) => {
         try {
-          if (typeof gid !== 'string' || !gid) {
-            if (typeof ack === 'function') ack({error: 'invalid gid'});
-            return;
-          }
-          // Require room membership so banned/locked clients can't read
-          // game history by calling this directly after a rejected
-          // join_game.
-          if (!socket.rooms.has(`game-${gid}`)) {
-            if (typeof ack === 'function') ack({error: 'not in game'});
-            return;
-          }
-          // Re-check ban on every read: room membership alone isn't enough
-          // because kicks happen after join_game (the socket is already in
-          // the room) and a malicious/modified client can ignore the
-          // 'kicked' broadcast and keep calling this to read history.
-          // The /kick handler also evicts the socket from the room
-          // server-side, but this gate is the durable one.
-          if (
-            await isIdentityBanned(gid, {
-              userId: socket.data.authUser?.userId,
-              dfacId: socket.data.dfacId,
-            })
-          ) {
-            if (typeof ack === 'function') ack({error: 'banned'});
+          const error = await historyReadError(gid);
+          if (error) {
+            if (typeof ack === 'function') ack({error});
             return;
           }
           const events = await getGameEvents(gid);
@@ -246,6 +250,35 @@ class SocketManager {
           console.error(`[Socket] sync_all_game_events error for gid=${gid}:`, err);
           Sentry.captureException(err);
           if (typeof ack === 'function') ack([]);
+        }
+      });
+
+      // Incremental history for a client that already has the game loaded
+      // and is catching up after a reconnect: only events stamped at or
+      // after `since`, never the create event. Clients used to refetch the
+      // whole history (create event included) on every reconnect, which
+      // quadrupled backend bandwidth on flaky mobile connections.
+      socket.on('sync_game_events_since', async (message, ack) => {
+        const gid = message?.gid;
+        try {
+          const since = message?.since;
+          if (typeof since !== 'number' || !Number.isFinite(since) || since < 0) {
+            if (typeof ack === 'function') ack({error: 'invalid since'});
+            return;
+          }
+          const error = await historyReadError(gid);
+          if (error) {
+            if (typeof ack === 'function') ack({error});
+            return;
+          }
+          const events = await getGameEventsSince(gid, since);
+          if (typeof ack === 'function') ack(events);
+        } catch (err) {
+          console.error(`[Socket] sync_game_events_since error for gid=${gid}:`, err);
+          Sentry.captureException(err);
+          // An error, not [], so the client knows it missed the catch-up
+          // rather than concluding nothing happened while it was away.
+          if (typeof ack === 'function') ack({error: 'internal error'});
         }
       });
 
