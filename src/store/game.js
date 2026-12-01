@@ -105,6 +105,13 @@ export default class Game extends EventEmitter {
     // arrived while in the room. A reconnect asks only for events since then.
     // null until the first sync, which forces a full one.
     this._caughtUpAt = null;
+    // True from a disconnect until a sync after it succeeds. Rejoining the
+    // room is not enough: events from the gap arrive only with that sync, so
+    // a live event received before then must not move _caughtUpAt past them.
+    this._behind = false;
+    // Bumped on every disconnect, so a sync can tell whether one happened
+    // while its request was in flight.
+    this._disconnects = 0;
     liveGames.add(this);
   }
 
@@ -178,6 +185,8 @@ export default class Game extends EventEmitter {
       // that doesn't have a room membership yet — server rejects with
       // 'not in game' and flushOfflineQueue silently drops the event.
       this._joined = false;
+      this._behind = true;
+      this._disconnects += 1;
     });
     on('game_event', (event) => {
       event = castNullsToUndefined(event);
@@ -187,9 +196,10 @@ export default class Game extends EventEmitter {
       // Date.now(), so a skewed local clock doesn't show up as solve time.
       recordServerTimestamp(event.timestamp);
       // In the room, every broadcast reaches this socket, so a live event
-      // means nothing persisted before it was missed. Only after the first
-      // sync, though: before that, history hasn't been fetched yet.
-      if (this._joined && this._caughtUpAt !== null) this._caughtUpAt = serverNow();
+      // means nothing persisted before it was missed. Only once history is
+      // in: not before the first sync, and not between a disconnect and the
+      // sync that recovers its gap.
+      if (this._joined && !this._behind && this._caughtUpAt !== null) this._caughtUpAt = serverNow();
       this.emitWSEvent(event);
     });
     // Server broadcasts 'kicked' to the room when the owner kicks a player.
@@ -497,6 +507,7 @@ export default class Game extends EventEmitter {
   async syncAllGameEvents({resync = false} = {}) {
     if (!this.socket || !this.socket.connected) return;
     const requestedAt = serverNow();
+    const disconnectsAtRequest = this._disconnects;
     const response = await emitAsync(this.socket, 'sync_all_game_events', this.gid);
     // Server returns an array of events on success, or {error: ...} on failure.
     // Only process and check for gameNotFound on a valid array response.
@@ -506,7 +517,7 @@ export default class Game extends EventEmitter {
     }
     if (resync) {
       this.replayForResync(response);
-      this._caughtUpAt = requestedAt;
+      this.markCaughtUp(requestedAt, disconnectsAtRequest);
       return;
     }
     response.forEach((event) => {
@@ -515,7 +526,7 @@ export default class Game extends EventEmitter {
     });
     if (response.some((event) => event && event.type === 'create')) {
       this._initialSyncCompleted = true;
-      this._caughtUpAt = requestedAt;
+      this.markCaughtUp(requestedAt, disconnectsAtRequest);
       // getGameEvents answers for a solved, non-replay game with just the
       // create event, its game already marked solved from the snapshot. A
       // real create event is never solved.
@@ -547,6 +558,7 @@ export default class Game extends EventEmitter {
   async syncGameEventsSince() {
     if (!this.socket || !this.socket.connected) return;
     const requestedAt = serverNow();
+    const disconnectsAtRequest = this._disconnects;
     const since = Math.max(0, this._caughtUpAt - RESYNC_OVERLAP_MS);
     let response;
     try {
@@ -563,7 +575,16 @@ export default class Game extends EventEmitter {
       return;
     }
     this.replayForResync(response);
-    this._caughtUpAt = requestedAt;
+    this.markCaughtUp(requestedAt, disconnectsAtRequest);
+  }
+
+  // A sync succeeded: this client now holds every event persisted before
+  // `requestedAt`. If the socket dropped while the request was in flight,
+  // events from that newer gap may be missing, so the client stays behind
+  // and keeps the old boundary only if it is earlier than this one.
+  markCaughtUp(requestedAt, disconnectsAtRequest) {
+    if (this._caughtUpAt === null || requestedAt > this._caughtUpAt) this._caughtUpAt = requestedAt;
+    if (this._disconnects === disconnectsAtRequest) this._behind = false;
   }
 
   async attach() {

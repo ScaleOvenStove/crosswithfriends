@@ -554,6 +554,36 @@ describe('incremental resync on reconnect', () => {
     expect(sinceCalls()[0][3].since).toBe(10_000_000 - OVERLAP);
   });
 
+  // Reconnect, a live event arrives while the catch-up is in flight, then the
+  // socket drops again before the catch-up answers. The live event must not
+  // move the boundary past the first gap, or the next reconnect skips it.
+  it('keeps the boundary when a catch-up is interrupted by another disconnect', async () => {
+    let answerCatchUp;
+    // The first catch-up hangs until answered by hand; later ones answer at once.
+    await attachedGame(() =>
+      answerCatchUp ? Promise.resolve([]) : new Promise((resolve) => (answerCatchUp = resolve))
+    );
+    const disconnect = mockSocket.on.mock.calls.filter((c) => c[0] === 'disconnect').pop()[1];
+
+    disconnect();
+    now = 10_600_000;
+    const reconnecting = connectHandler()();
+    for (let i = 0; i < 10 && sinceCalls().length === 0; i++) await Promise.resolve();
+    expect(sinceCalls()).toHaveLength(1);
+    now = 10_700_000;
+    liveEventHandler()({id: 'live-during-catch-up', type: 'updateCell', timestamp: now, params: {}});
+    disconnect();
+    mockSocket.connected = false;
+    answerCatchUp({error: 'Socket emit timed out'});
+    await reconnecting;
+
+    mockSocket.connected = true;
+    now = 10_900_000;
+    await connectHandler()();
+
+    expect(sinceCalls()[1][3].since).toBe(10_000_000 - OVERLAP);
+  });
+
   it('falls back to a full resync when the server cannot answer', async () => {
     const game = await attachedGame(() => Promise.reject(new Error('Socket emit timed out')));
     vi.spyOn(console, 'warn').mockImplementation(() => {});
