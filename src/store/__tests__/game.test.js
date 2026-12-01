@@ -584,6 +584,27 @@ describe('incremental resync on reconnect', () => {
     expect(sinceCalls()[1][3].since).toBe(10_000_000 - OVERLAP);
   });
 
+  // sync_all_game_events answers a failed DB read with []. When the
+  // incremental call and its fallback both fail, that empty answer must not
+  // count as caught up, or the next reconnect skips the gap.
+  it('keeps the boundary when the full-resync fallback comes back empty', async () => {
+    await attachedGame(() => Promise.reject(new Error('Socket emit timed out')));
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    emitAsync.mockImplementation((_socket, name) =>
+      Promise.resolve(name === 'sync_all_game_events' ? [] : undefined)
+    );
+
+    now = 10_600_000;
+    await connectHandler()();
+    emitAsyncWithTimeout.mockImplementation((_socket, _t, name) =>
+      name === 'sync_game_events_since' ? Promise.resolve([]) : Promise.resolve()
+    );
+    now = 10_900_000;
+    await connectHandler()();
+
+    expect(sinceCalls()[1][3].since).toBe(10_000_000 - OVERLAP);
+  });
+
   it('falls back to a full resync when the server cannot answer', async () => {
     const game = await attachedGame(() => Promise.reject(new Error('Socket emit timed out')));
     vi.spyOn(console, 'warn').mockImplementation(() => {});

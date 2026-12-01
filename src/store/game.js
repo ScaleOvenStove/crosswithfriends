@@ -517,7 +517,13 @@ export default class Game extends EventEmitter {
     }
     if (resync) {
       this.replayForResync(response);
-      this.markCaughtUp(requestedAt, disconnectsAtRequest);
+      // A loaded game's full history always starts with its create event.
+      // Without one, this is not that history: the server answers a failed
+      // read with [], and taking that as caught up would move the boundary
+      // past a gap nothing filled.
+      if (response.some((event) => event && event.type === 'create')) {
+        this.markCaughtUp(requestedAt, disconnectsAtRequest);
+      }
       return;
     }
     response.forEach((event) => {
