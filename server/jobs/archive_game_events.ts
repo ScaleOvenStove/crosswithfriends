@@ -331,7 +331,8 @@ async function cleanupAbandonedGames(): Promise<CleanupStats> {
 // Category 4: keep pid, version and creator (moderation and the user-games
 // queries read them); drop the puzzle body, which getGameEvents rebuilds from
 // the puzzles table plus the snapshot. Re-checks at write time that the game
-// is still eligible: no replay retention, still full-size, puzzle still there.
+// is still eligible: no replay retention, still full-size, puzzle still there,
+// and no history left (a game solved after Category 1's scan still has it).
 const SLIM_UPDATE_SQL = `
   UPDATE game_events ge
   SET event_payload = json_build_object(
@@ -350,7 +351,10 @@ const SLIM_UPDATE_SQL = `
     AND EXISTS (SELECT 1 FROM puzzles pz WHERE pz.pid = gs.pid)
     AND ge.gid = ANY($1)
     AND ge.event_type = 'create'
-    AND pg_column_size(ge.event_payload) > ${SLIM_MIN_BYTES}`;
+    AND pg_column_size(ge.event_payload) > ${SLIM_MIN_BYTES}
+    AND NOT EXISTS (
+      SELECT 1 FROM game_events o WHERE o.gid = ge.gid AND o.event_type <> 'create'
+    )`;
 
 interface SlimStats {
   gamesSlimmed: number;
@@ -389,6 +393,12 @@ async function slimSolvedCreateEvents(): Promise<SlimStats> {
            AND ge.event_type = 'create'
            AND pg_column_size(ge.event_payload) > $3
            AND EXISTS (SELECT 1 FROM puzzles pz WHERE pz.pid = p.pid)
+           -- Only once Category 1 has emptied the history. A slim create
+           -- event is rebuilt from the final snapshot, so leftover moves would
+           -- replay on top of a solved board if replay is later retained.
+           AND NOT EXISTS (
+             SELECT 1 FROM game_events o WHERE o.gid = p.gid AND o.event_type <> 'create'
+           )
          LIMIT 1
        ) c ON true
        ORDER BY p.gid`,
