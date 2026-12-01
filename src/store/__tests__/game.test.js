@@ -541,6 +541,18 @@ describe('incremental resync on reconnect', () => {
     expect(sinceCalls()[1][3].since).toBe(11_000_000 - OVERLAP);
   });
 
+  // The device clock jumps ahead mid-session. The live event's server stamp,
+  // not this device's skewed estimate, has to set the boundary.
+  it('takes the boundary from the server stamp of a live event, not the device clock', async () => {
+    await attachedGame(() => Promise.resolve([]));
+
+    now = 10_000_000 + 60 * 60 * 1000; // device clock jumps an hour ahead
+    liveEventHandler()({id: 'live', type: 'updateCell', timestamp: 10_300_000, params: {}});
+    await connectHandler()();
+
+    expect(sinceCalls()[0][3].since).toBe(10_300_000 - OVERLAP);
+  });
+
   it('does not count live events that arrive while out of the room', async () => {
     await attachedGame(() => Promise.resolve([]));
 

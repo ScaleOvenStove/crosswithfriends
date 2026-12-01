@@ -198,8 +198,20 @@ export default class Game extends EventEmitter {
       // In the room, every broadcast reaches this socket, so a live event
       // means nothing persisted before it was missed. Only once history is
       // in: not before the first sync, and not between a disconnect and the
-      // sync that recovers its gap.
-      if (this._joined && !this._behind && this._caughtUpAt !== null) this._caughtUpAt = serverNow();
+      // sync that recovers its gap. The boundary takes the event's own stamp,
+      // which the server sets, rather than serverNow(): a device clock that
+      // jumps ahead mid-session inflates serverNow() until the next timed
+      // join corrects the offset, and would put the boundary in the server's
+      // future, past events the next catch-up then never asks for.
+      if (
+        this._joined &&
+        !this._behind &&
+        this._caughtUpAt !== null &&
+        typeof event.timestamp === 'number' &&
+        Number.isFinite(event.timestamp)
+      ) {
+        this._caughtUpAt = Math.max(this._caughtUpAt, event.timestamp);
+      }
       this.emitWSEvent(event);
     });
     // Server broadcasts 'kicked' to the room when the owner kicks a player.
