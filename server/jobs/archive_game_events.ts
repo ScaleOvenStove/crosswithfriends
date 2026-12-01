@@ -1,10 +1,11 @@
 /**
  * Automated archival/cleanup of game_events.
  *
- * Three categories of cleanup:
+ * Four categories of cleanup:
  *   1. Solved games with snapshots (replay_retained=false) — delete non-create events
  *   2. Abandoned games (no snapshot, no solve, inactive for N days) — delete all events
  *   3. (Optional) Expire replay_retained flag after N days
+ *   4. (Optional) Slim solved games' create events down to pid + creator
  *
  * All discovery queries are keyset-paginated (bounded windows over an indexed
  * key) and deletes are batched by gid, so no single statement scans the whole
@@ -24,6 +25,9 @@
  *   EXPIRE_REPLAY_DAYS - Auto-expire replay_retained after N days, 0 = disabled (default: 0)
  *   DELETE_BATCH_SIZE  - Gids per DELETE statement (default: 50)
  *   THROTTLE_MS        - Pause after each DELETE and discovery page, in ms (default: 250)
+ *   SLIM_CREATE_EVENTS - Category 4: "dry" to report only, "1" to rewrite (default: off).
+ *                        Enable only once the backend that reads slim create events is live.
+ *   SLIM_MAX_GAMES     - Category 4: create events slimmed per run (default: 25000)
  *
  * Schedule this off-peak: it runs against the live gameplay database.
  */
@@ -139,6 +143,29 @@ const DELETE_BATCH_SIZE = intEnv('DELETE_BATCH_SIZE', 50, 1);
 // run). Smaller batches plus a pause between statements keep each write burst
 // short and give the app's inserts room to commit in between.
 const THROTTLE_MS = intEnv('THROTTLE_MS', 250, 0);
+
+// Category 4 (create-event slimming). Off unless SLIM_CREATE_EVENTS is set:
+// "dry" only reports what it would slim, "1" rewrites. The global DRY_RUN
+// forces dry mode too. Gated separately because the backend must be able to
+// read slim create events (getGameEvents rebuilds them from the puzzle)
+// before any are written, and the backend deploys on its own schedule.
+const SLIM_MODE = (process.env.SLIM_CREATE_EVENTS || '').trim().toLowerCase();
+if (!['', '0', 'dry', '1'].includes(SLIM_MODE)) {
+  throw new Error(`SLIM_CREATE_EVENTS must be "dry", "1" or unset, got "${process.env.SLIM_CREATE_EVENTS}"`);
+}
+const SLIM_ENABLED = SLIM_MODE === 'dry' || SLIM_MODE === '1';
+const SLIM_DRY = DRY_RUN || SLIM_MODE === 'dry';
+// Each slimmed create event is a non-HOT UPDATE (event_payload feeds
+// expression indexes), so it touches the heap page, its TOAST chunks and every
+// index. The WAL that produces is held on disk until checkpointed and
+// archived; the nightly job already causes a ~4 GB transient spike. Cap the
+// games per run so the backlog drains over several nights instead of one.
+const SLIM_MAX_GAMES = intEnv('SLIM_MAX_GAMES', 25000, 1);
+// A slim payload (user, timestamp, type, pid, version, creator) stays under
+// ~250 bytes; even a 3x3 mini's full create event is well over this. Measured
+// with pg_column_size, which reads a TOAST pointer without fetching the value,
+// so discovery never pulls the multi-KB puzzle bodies off disk.
+const SLIM_MIN_BYTES = 400;
 
 interface CleanupStats {
   category: string;
@@ -301,6 +328,106 @@ async function cleanupAbandonedGames(): Promise<CleanupStats> {
   return stats;
 }
 
+// Category 4: keep pid, version and creator (moderation and the user-games
+// queries read them); drop the puzzle body, which getGameEvents rebuilds from
+// the puzzles table plus the snapshot. Re-checks at write time that the game
+// is still eligible: no replay retention, still full-size, puzzle still there.
+const SLIM_UPDATE_SQL = `
+  UPDATE game_events ge
+  SET event_payload = json_build_object(
+    'user', ge.event_payload->'user',
+    'timestamp', ge.event_payload->'timestamp',
+    'type', 'create',
+    'params', json_strip_nulls(json_build_object(
+      'pid', ge.event_payload->'params'->'pid',
+      'version', ge.event_payload->'params'->'version',
+      'creator', ge.event_payload->'params'->'creator'
+    ))
+  )
+  FROM game_snapshots gs
+  WHERE gs.gid = ge.gid
+    AND gs.replay_retained = false
+    AND EXISTS (SELECT 1 FROM puzzles pz WHERE pz.pid = gs.pid)
+    AND ge.gid = ANY($1)
+    AND ge.event_type = 'create'
+    AND pg_column_size(ge.event_payload) > ${SLIM_MIN_BYTES}`;
+
+interface SlimStats {
+  gamesSlimmed: number;
+  bytesBefore: number;
+  capped: boolean;
+}
+
+/**
+ * Category 4: Slim the create events of solved games.
+ *
+ * Every create event embeds the whole puzzle, and for solved games it is
+ * nearly all that Category 1 leaves behind — about 13 GB of TOAST in
+ * production. Pages over game_snapshots by gid like Category 1 and probes each
+ * game's create event by stored size, so already-slim games cost one heap
+ * fetch and no TOAST reads. Stops after SLIM_MAX_GAMES per run.
+ */
+async function slimSolvedCreateEvents(): Promise<SlimStats> {
+  const stats: SlimStats = {gamesSlimmed: 0, bytesBefore: 0, capped: false};
+
+  let lastGid = '';
+  for (;;) {
+    const {rows} = await runQuery<{gid: string; bytes: string | null}>(
+      `WITH page AS (
+         SELECT gid, pid
+         FROM game_snapshots
+         WHERE gid > $1 AND replay_retained = false
+         ORDER BY gid
+         LIMIT $2
+       )
+       SELECT p.gid, c.bytes
+       FROM page p
+       LEFT JOIN LATERAL (
+         SELECT pg_column_size(ge.event_payload) AS bytes
+         FROM game_events ge
+         WHERE ge.gid = p.gid
+           AND ge.event_type = 'create'
+           AND pg_column_size(ge.event_payload) > $3
+           AND EXISTS (SELECT 1 FROM puzzles pz WHERE pz.pid = p.pid)
+         LIMIT 1
+       ) c ON true
+       ORDER BY p.gid`,
+      [lastGid, DISCOVERY_PAGE_SIZE, SLIM_MIN_BYTES]
+    );
+    if (rows.length === 0) break;
+    lastGid = rows[rows.length - 1].gid;
+
+    let candidates = rows.filter((r) => r.bytes !== null);
+    const room = SLIM_MAX_GAMES - stats.gamesSlimmed;
+    if (candidates.length > room) {
+      candidates = candidates.slice(0, room);
+      stats.capped = true;
+    }
+
+    for (let i = 0; i < candidates.length; i += DELETE_BATCH_SIZE) {
+      const batch = candidates.slice(i, i + DELETE_BATCH_SIZE);
+      if (SLIM_DRY) {
+        stats.gamesSlimmed += batch.length;
+      } else {
+        const result = await runQuery(SLIM_UPDATE_SQL, [batch.map((r) => r.gid)]);
+        stats.gamesSlimmed += result.rowCount || 0;
+        await sleep(THROTTLE_MS);
+      }
+      stats.bytesBefore += batch.reduce((sum, r) => sum + Number(r.bytes), 0);
+    }
+
+    if (stats.capped || rows.length < DISCOVERY_PAGE_SIZE) break;
+    await sleep(THROTTLE_MS);
+  }
+
+  const mb = (stats.bytesBefore / 1024 / 1024).toFixed(0);
+  console.log(
+    `  ${SLIM_DRY ? '[DRY RUN] Would slim' : 'Slimmed'} ${stats.gamesSlimmed} create events (${mb} MB of payload)` +
+      (stats.capped ? `; stopped at SLIM_MAX_GAMES=${SLIM_MAX_GAMES}, more remain` : '; none left')
+  );
+  return stats;
+}
+
 /**
  * Category 3: Auto-expire replay_retained flag after EXPIRE_REPLAY_DAYS.
  * Disabled by default (EXPIRE_REPLAY_DAYS=0).
@@ -368,8 +495,20 @@ async function main() {
   }
   console.log('');
 
+  // Category 4 — slim solved games' create events. Runs after Category 1 so
+  // games solved since the last run are included.
+  console.log('--- Category 4: Slim solved create events ---');
+  let slimStats: SlimStats = {gamesSlimmed: 0, bytesBefore: 0, capped: false};
+  if (SLIM_ENABLED) {
+    slimStats = await slimSolvedCreateEvents();
+  } else {
+    console.log('  Disabled (SLIM_CREATE_EVENTS unset)');
+  }
+  console.log('');
+
   // Run ANALYZE after bulk deletes to update query planner statistics
-  if (!DRY_RUN && solvedStats.eventsDeleted + abandonedStats.eventsDeleted > 0) {
+  const slimWrote = !SLIM_DRY && slimStats.gamesSlimmed > 0;
+  if (!DRY_RUN && (solvedStats.eventsDeleted + abandonedStats.eventsDeleted > 0 || slimWrote)) {
     console.log('--- Running ANALYZE game_events ---');
     await runQuery('ANALYZE game_events');
     console.log('  Done.');
@@ -382,6 +521,9 @@ async function main() {
   console.log(`Abandoned: ${abandonedStats.eventsDeleted} events ${DRY_RUN ? '(would be)' : ''} deleted`);
   if (EXPIRE_REPLAY_DAYS > 0) {
     console.log(`Replay expirations: ${expired}`);
+  }
+  if (SLIM_ENABLED) {
+    console.log(`Slimmed create events: ${slimStats.gamesSlimmed} ${SLIM_DRY ? '(would be)' : ''}`);
   }
   console.log(
     `Total: ${solvedStats.eventsDeleted + abandonedStats.eventsDeleted} events ${DRY_RUN ? '(would be)' : ''} deleted`

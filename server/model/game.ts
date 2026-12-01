@@ -53,6 +53,42 @@ async function buildCreateEventFromPuzzle(pid: string, snapshot: any): Promise<a
   };
 }
 
+function hasImageCells(game: any): boolean {
+  const grid = game?.grid;
+  if (!Array.isArray(grid)) return false;
+  return grid.some((row: any) => Array.isArray(row) && row.some((cell: any) => cell?.isImage));
+}
+
+/**
+ * New create events no longer embed puzzle images: an image puzzle's base64
+ * PNGs run to ~800 KB, and copying them into every game's create event turned
+ * one popular puzzle into gigabytes of game_events. The grid still marks image
+ * cells (isImage), so restore the images from the puzzles table on read. Older
+ * create events that still carry `images` are left as they are.
+ */
+async function attachPuzzleImages(createEvent: any): Promise<void> {
+  const game = createEvent?.params?.game;
+  if (!game || game.images || !hasImageCells(game)) return;
+  const puzzle = await getPuzzle(createEvent.params.pid);
+  if (puzzle?.images && Object.keys(puzzle.images).length > 0) game.images = puzzle.images;
+}
+
+/**
+ * A slimmed create event keeps only pid and creator; the archive job strips
+ * the puzzle body from solved games (SLIM_CREATE_EVENTS). Rebuild the body
+ * from the puzzles table and the snapshot, keeping the stored creator and
+ * timestamp. Returns null when the puzzle is gone, like a missing create event.
+ */
+async function hydrateSlimCreateEvent(createEvent: any, snapshot: any): Promise<any | null> {
+  const pid = createEvent.params?.pid ?? snapshot?.pid;
+  if (!pid || !snapshot) return null;
+  const rebuilt = await buildCreateEventFromPuzzle(pid, snapshot.snapshot);
+  if (!rebuilt) return null;
+  rebuilt.timestamp = createEvent.timestamp ?? rebuilt.timestamp;
+  if (createEvent.params?.creator) rebuilt.params.creator = createEvent.params.creator;
+  return rebuilt;
+}
+
 export async function getGameEvents(gid: string) {
   // Check for a snapshot FIRST — if a non-replay snapshot exists, we only need
   // the create event (1 row) instead of loading the entire event history.
@@ -64,8 +100,13 @@ export async function getGameEvents(gid: string) {
       "SELECT event_payload FROM game_events WHERE gid=$1 AND event_type='create' ORDER BY ts ASC LIMIT 1",
       [gid]
     );
+    if (createRes.rows.length > 0 && !createRes.rows[0].event_payload.params?.game) {
+      const rebuilt = await hydrateSlimCreateEvent(createRes.rows[0].event_payload, snapshot);
+      return rebuilt ? [rebuilt] : [];
+    }
     if (createRes.rows.length > 0) {
       const createEvent = createRes.rows[0].event_payload;
+      await attachPuzzleImages(createEvent);
       const game = createEvent.params.game;
       const snap = snapshot.snapshot as any;
       if (snap.grid) game.grid = snap.grid;
@@ -84,15 +125,30 @@ export async function getGameEvents(gid: string) {
 
   // No snapshot or replay retained — load all events
   const res = await pool.query('SELECT event_payload FROM game_events WHERE gid=$1 ORDER BY ts ASC', [gid]);
-  return _.map(res.rows, 'event_payload');
+  const events = _.map(res.rows, 'event_payload');
+  const createIdx = events.findIndex((e: any) => e?.type === 'create');
+  if (createIdx !== -1) {
+    const createEvent = events[createIdx];
+    if (!createEvent.params?.game) {
+      // Slimmed after solve, then replay retention was turned back on: the
+      // body has to come from the puzzle, or the client has nothing to render.
+      const rebuilt = await hydrateSlimCreateEvent(createEvent, snapshot);
+      if (!rebuilt) return [];
+      events[createIdx] = rebuilt;
+    } else {
+      await attachPuzzleImages(createEvent);
+    }
+  }
+  return events;
 }
 
 export async function getGameInfo(gid: string) {
   const res = await pool.query("SELECT event_payload FROM game_events WHERE gid=$1 AND event_type='create'", [
     gid,
   ]);
-  if (res.rowCount === 1) {
-    return res.rows[0].event_payload.params.game.info;
+  const info = res.rowCount === 1 ? res.rows[0].event_payload.params?.game?.info : undefined;
+  if (info) {
+    return info;
   }
 
   // Create event was archived — fall back to puzzles table via snapshot pid
@@ -201,7 +257,9 @@ export async function addInitialGameEvent(gid: string, pid: string, creator?: Ga
         solution,
         circles,
         shades,
-        ...(Object.keys(images).length > 0 ? {images} : {}),
+        // images are deliberately not stored here: getGameEvents restores
+        // them from the puzzle (see attachPuzzleImages). The grid's isImage
+        // flags, set by makeGrid above, are what mark a game as needing them.
         ...(contest ? {contest} : {}),
         chat: {messages: []},
         cursor: {},
