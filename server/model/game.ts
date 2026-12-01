@@ -142,6 +142,25 @@ export async function getGameEvents(gid: string) {
   return events;
 }
 
+/**
+ * Events stamped at or after `sinceMs`, for a client resyncing an already
+ * loaded game after a reconnect. Leaves out the create event: the client
+ * already has its board, and re-sending the create event (with a puzzle's
+ * images, up to ~800 KB) on every reconnect is what made full resyncs costly.
+ * Served by the (gid, ts) index.
+ */
+export async function getGameEventsSince(gid: string, sinceMs: number) {
+  const res = await pool.query(
+    `SELECT event_payload FROM game_events
+     WHERE gid = $1 AND ts >= $2 AND event_type <> 'create'
+     ORDER BY ts ASC`,
+    // Same ISO-string conversion addGameEvent uses to write ts, so both sides
+    // of the comparison go through one timestamp-without-time-zone cast.
+    [gid, new Date(sinceMs).toISOString()]
+  );
+  return _.map(res.rows, 'event_payload');
+}
+
 export async function getGameInfo(gid: string) {
   const res = await pool.query("SELECT event_payload FROM game_events WHERE gid=$1 AND event_type='create'", [
     gid,

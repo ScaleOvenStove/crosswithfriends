@@ -671,6 +671,67 @@ describe('SocketManager', () => {
     });
   });
 
+  describe('sync_game_events_since handler', () => {
+    it('returns events since the given stamp, without the create event', async () => {
+      const eventPayload = {id: 'e1', type: 'updateCell', timestamp: 5000, params: {}};
+      pool.query.mockResolvedValueOnce({rows: [{event_payload: eventPayload}]});
+
+      const {io, socketHandlers} = createMockIo();
+      const sm = new SocketManager(io);
+      sm.listen();
+
+      const ack = jest.fn();
+      await socketHandlers['sync_game_events_since']({gid: 'g1', since: 4000}, ack);
+
+      expect(ack).toHaveBeenCalledWith([eventPayload]);
+      const [sql, params] = pool.query.mock.calls[pool.query.mock.calls.length - 1];
+      expect(sql).toContain('ts >= $2');
+      expect(sql).toContain("event_type <> 'create'");
+      expect(params).toEqual(['g1', new Date(4000).toISOString()]);
+    });
+
+    it.each([[undefined], [-1], [Number.NaN], ['4000']])('rejects since=%p', async (since) => {
+      const {io, socketHandlers} = createMockIo();
+      const sm = new SocketManager(io);
+      sm.listen();
+
+      const ack = jest.fn();
+      await socketHandlers['sync_game_events_since']({gid: 'g1', since}, ack);
+
+      expect(ack).toHaveBeenCalledWith({error: 'invalid since'});
+      expect(pool.query).not.toHaveBeenCalled();
+    });
+
+    it('rejects sockets that never joined the room', async () => {
+      const {io, socketHandlers} = createMockIo();
+      const sm = new SocketManager(io);
+      sm.listen();
+
+      const ack = jest.fn();
+      await socketHandlers['sync_game_events_since']({gid: 'unjoined-gid', since: 0}, ack);
+
+      expect(ack).toHaveBeenCalledWith({error: 'not in game'});
+      expect(pool.query).not.toHaveBeenCalled();
+    });
+
+    it('reports DB errors as an error, not an empty list', async () => {
+      const consoleSpy = jest.spyOn(console, 'error').mockImplementation();
+      const dbError = new Error('query timeout');
+      pool.query.mockRejectedValueOnce(dbError);
+
+      const {io, socketHandlers} = createMockIo();
+      const sm = new SocketManager(io);
+      sm.listen();
+
+      const ack = jest.fn();
+      await socketHandlers['sync_game_events_since']({gid: 'g1', since: 0}, ack);
+
+      expect(Sentry.captureException).toHaveBeenCalledWith(dbError);
+      expect(ack).toHaveBeenCalledWith({error: 'internal error'});
+      consoleSpy.mockRestore();
+    });
+  });
+
   describe('join_game / leave_game handlers', () => {
     it('rejects invalid gid for join_game', async () => {
       const {io, socketHandlers} = createMockIo();

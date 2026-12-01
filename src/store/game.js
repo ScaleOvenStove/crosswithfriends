@@ -3,7 +3,7 @@ import EventEmitter from 'events';
 import _ from 'lodash';
 import * as uuid from 'uuid';
 import * as colors from '../lib/colors';
-import {recordServerTimeExchange, recordServerTimestamp} from '../lib/timing';
+import {recordServerTimeExchange, recordServerTimestamp, serverNow} from '../lib/timing';
 import {emitAsync, emitAsyncWithTimeout} from '../sockets/emitAsync';
 import {getSocket, resetSocket} from '../sockets/getSocket';
 // ============ Serialize / Deserialize Helpers ========== //
@@ -74,6 +74,13 @@ function isTerminalEventRejection(error) {
   return TERMINAL_EVENT_REJECTIONS.has(error);
 }
 
+// How far before the last caught-up moment an incremental resync starts.
+// Covers an event stamped before a later one but committed and broadcast
+// after it (the server stamps on arrival, then awaits checks and the
+// insert), plus error in this client's estimate of server time. Events
+// already held are deduped by id, so a wide margin costs only bytes.
+const RESYNC_OVERLAP_MS = 2 * 60 * 1000;
+
 // Every Game that hasn't been detached. The socket is shared across the tab
 // and the server tracks room membership per socket, not per Game, so a
 // detached Game may leave a room only if no live Game still uses it — e.g.
@@ -93,6 +100,11 @@ export default class Game extends EventEmitter {
     this._socketHandlers = [];
     this._detached = false;
     this._leftRoom = false;
+    // Server time (serverNow) up to which this client is known to hold every
+    // persisted event: when a sync request was sent, or when a live event
+    // arrived while in the room. A reconnect asks only for events since then.
+    // null until the first sync, which forces a full one.
+    this._caughtUpAt = null;
     liveGames.add(this);
   }
 
@@ -174,6 +186,10 @@ export default class Game extends EventEmitter {
       // measures its live portion against that offset instead of a raw
       // Date.now(), so a skewed local clock doesn't show up as solve time.
       recordServerTimestamp(event.timestamp);
+      // In the room, every broadcast reaches this socket, so a live event
+      // means nothing persisted before it was missed. Only after the first
+      // sync, though: before that, history hasn't been fetched yet.
+      if (this._joined && this._caughtUpAt !== null) this._caughtUpAt = serverNow();
       this.emitWSEvent(event);
     });
     // Server broadcasts 'kicked' to the room when the owner kicks a player.
@@ -247,7 +263,11 @@ export default class Game extends EventEmitter {
       // the server now returns that log, whose ids this client never saw —
       // replaying it would apply every event (each chat message) twice.
       if (!this._loadedFromSnapshot) {
-        await this.syncAllGameEvents({resync: this._initialSyncCompleted});
+        if (this._initialSyncCompleted && this._caughtUpAt !== null) {
+          await this.syncGameEventsSince();
+        } else {
+          await this.syncAllGameEvents({resync: this._initialSyncCompleted});
+        }
       }
       await this.flushOfflineQueue();
       this.emitReconnect();
@@ -476,6 +496,7 @@ export default class Game extends EventEmitter {
   // rebuild the board), as are id-less events, which would be applied twice.
   async syncAllGameEvents({resync = false} = {}) {
     if (!this.socket || !this.socket.connected) return;
+    const requestedAt = serverNow();
     const response = await emitAsync(this.socket, 'sync_all_game_events', this.gid);
     // Server returns an array of events on success, or {error: ...} on failure.
     // Only process and check for gameNotFound on a valid array response.
@@ -484,11 +505,8 @@ export default class Game extends EventEmitter {
       return;
     }
     if (resync) {
-      response.forEach((event) => {
-        if (event && event.id && event.type !== 'create') {
-          this.emitWSEvent(castNullsToUndefined(event));
-        }
-      });
+      this.replayForResync(response);
+      this._caughtUpAt = requestedAt;
       return;
     }
     response.forEach((event) => {
@@ -497,6 +515,7 @@ export default class Game extends EventEmitter {
     });
     if (response.some((event) => event && event.type === 'create')) {
       this._initialSyncCompleted = true;
+      this._caughtUpAt = requestedAt;
       // getGameEvents answers for a solved, non-replay game with just the
       // create event, its game already marked solved from the snapshot. A
       // real create event is never solved.
@@ -506,6 +525,45 @@ export default class Game extends EventEmitter {
     } else {
       this.emit('gameNotFound');
     }
+  }
+
+  // Emit only events HistoryWrapper can dedup by id, skipping the create
+  // event (re-emitting it would rebuild the board), so events this client
+  // already holds are no-ops.
+  replayForResync(events) {
+    events.forEach((event) => {
+      if (event && event.id && event.type !== 'create') {
+        this.emitWSEvent(castNullsToUndefined(event));
+      }
+    });
+  }
+
+  // Catch up after a reconnect by fetching only events stamped since this
+  // client was last known to be current, instead of the whole history.
+  // Fetching everything on every reconnect, the puzzle-carrying create event
+  // included, quadrupled backend bandwidth once flaky phones reconnected
+  // every few seconds. Falls back to the full resync if the server can't
+  // answer (an older backend has no handler, so the ack never comes).
+  async syncGameEventsSince() {
+    if (!this.socket || !this.socket.connected) return;
+    const requestedAt = serverNow();
+    const since = Math.max(0, this._caughtUpAt - RESYNC_OVERLAP_MS);
+    let response;
+    try {
+      response = await emitAsyncWithTimeout(this.socket, 10000, 'sync_game_events_since', {
+        gid: this.gid,
+        since,
+      });
+    } catch (e) {
+      response = {error: e?.message || 'timeout'};
+    }
+    if (!Array.isArray(response)) {
+      console.warn('sync_game_events_since failed, falling back to a full resync:', response);
+      await this.syncAllGameEvents({resync: true});
+      return;
+    }
+    this.replayForResync(response);
+    this._caughtUpAt = requestedAt;
   }
 
   async attach() {

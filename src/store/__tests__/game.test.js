@@ -461,6 +461,122 @@ describe('reconnect after the initial sync', () => {
   });
 });
 
+// ---- Incremental reconnect resync ----
+
+describe('incremental resync on reconnect', () => {
+  const OVERLAP = 2 * 60 * 1000;
+  let now;
+
+  beforeEach(() => {
+    now = 10_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    emitAsync.mockImplementation((_socket, ...args) => {
+      const cb = args[args.length - 1];
+      if (typeof cb === 'function') return Promise.resolve(cb());
+      return Promise.resolve();
+    });
+    emitAsyncWithTimeout.mockImplementation(() => Promise.resolve());
+  });
+
+  function connectHandler() {
+    return mockSocket.on.mock.calls.filter((c) => c[0] === 'connect').pop()[1];
+  }
+  function liveEventHandler() {
+    return mockSocket.on.mock.calls.filter((c) => c[0] === 'game_event').pop()[1];
+  }
+  function sinceCalls() {
+    return emitAsyncWithTimeout.mock.calls.filter((c) => c[2] === 'sync_game_events_since');
+  }
+  function fullSyncCount() {
+    return emitAsync.mock.calls.filter((c) => c[1] === 'sync_all_game_events').length;
+  }
+
+  async function attachedGame(sinceResponse) {
+    const game = makeGame();
+    emitAsync.mockImplementation((_socket, name) =>
+      Promise.resolve(name === 'sync_all_game_events' ? [{id: 'c', type: 'create', params: {}}] : undefined)
+    );
+    emitAsyncWithTimeout.mockImplementation((_socket, _t, name) =>
+      name === 'sync_game_events_since' ? sinceResponse() : Promise.resolve()
+    );
+    await game.attach();
+    return game;
+  }
+
+  it('fetches only events since the initial sync, not the whole history', async () => {
+    const game = await attachedGame(() =>
+      Promise.resolve([
+        {id: 'b', type: 'updateCell', timestamp: 2, params: {}},
+        {type: 'updateCell', timestamp: 3, params: {}},
+      ])
+    );
+    const seen = [];
+    game.on('wsEvent', (e) => seen.push(e.id));
+
+    now += 60_000;
+    await connectHandler()();
+
+    expect(fullSyncCount()).toBe(1); // the initial sync only
+    expect(sinceCalls()).toHaveLength(1);
+    expect(sinceCalls()[0][3]).toEqual({gid: game.gid, since: 10_000_000 - OVERLAP});
+    // The id-less event is skipped, as in the full resync.
+    expect(seen).toEqual(['b']);
+  });
+
+  it('moves the starting point forward with live events and each resync', async () => {
+    await attachedGame(() => Promise.resolve([]));
+
+    now = 10_500_000;
+    liveEventHandler()({id: 'live', type: 'updateCell', timestamp: now, params: {}});
+    now = 11_000_000;
+    await connectHandler()();
+    expect(sinceCalls()[0][3].since).toBe(10_500_000 - OVERLAP);
+
+    now = 12_000_000;
+    await connectHandler()();
+    expect(sinceCalls()[1][3].since).toBe(11_000_000 - OVERLAP);
+  });
+
+  it('does not count live events that arrive while out of the room', async () => {
+    await attachedGame(() => Promise.resolve([]));
+
+    mockSocket.on.mock.calls
+      .filter((c) => c[0] === 'disconnect')
+      .pop()[1]();
+    now = 10_900_000;
+    liveEventHandler()({id: 'stale', type: 'updateCell', timestamp: now, params: {}});
+    await connectHandler()();
+
+    expect(sinceCalls()[0][3].since).toBe(10_000_000 - OVERLAP);
+  });
+
+  it('falls back to a full resync when the server cannot answer', async () => {
+    const game = await attachedGame(() => Promise.reject(new Error('Socket emit timed out')));
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    emitAsync.mockImplementation((_socket, name) =>
+      Promise.resolve(
+        name === 'sync_all_game_events'
+          ? [
+              {id: 'c', type: 'create', params: {}},
+              {id: 'a', type: 'updateCell', timestamp: 1, params: {}},
+            ]
+          : undefined
+      )
+    );
+    const seen = [];
+    game.on('wsEvent', (e) => seen.push(e.id));
+
+    await connectHandler()();
+
+    expect(fullSyncCount()).toBe(2);
+    expect(seen).toEqual(['a']);
+  });
+});
+
 // ---- Detach ----
 
 describe('detach', () => {
