@@ -68,7 +68,10 @@ function hasImageCells(game: any): boolean {
  */
 async function attachPuzzleImages(createEvent: any): Promise<void> {
   const game = createEvent?.params?.game;
-  if (!game || game.images || !hasImageCells(game)) return;
+  // hasImages marks every create event written since images stopped being
+  // embedded. isImage alone misses image backgrounds on cells that also hold a
+  // letter (iPUZ imagebg), which makeGrid does not flag.
+  if (!game || game.images || !(game.hasImages || hasImageCells(game))) return;
   const puzzle = await getPuzzle(createEvent.params.pid);
   if (puzzle?.images && Object.keys(puzzle.images).length > 0) game.images = puzzle.images;
 }
@@ -277,8 +280,9 @@ export async function addInitialGameEvent(gid: string, pid: string, creator?: Ga
         circles,
         shades,
         // images are deliberately not stored here: getGameEvents restores
-        // them from the puzzle (see attachPuzzleImages). The grid's isImage
-        // flags, set by makeGrid above, are what mark a game as needing them.
+        // them from the puzzle (see attachPuzzleImages). hasImages tells it to;
+        // the grid's isImage flags can't, since they skip lettered cells.
+        ...(Object.keys(images).length > 0 ? {hasImages: true} : {}),
         ...(contest ? {contest} : {}),
         chat: {messages: []},
         cursor: {},

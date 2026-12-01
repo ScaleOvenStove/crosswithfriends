@@ -65,7 +65,45 @@ describe('addInitialGameEvent', () => {
   });
 });
 
+// iPUZ imagebg can sit on a cell that also holds a letter; makeGrid flags only
+// empty-solution cells as isImage, so only an explicit marker finds these.
+const letterImagePuzzle = {...plainPuzzle, images: {0: 'data:image/png;base64,BBBB'}};
+
+describe('addInitialGameEvent: images on lettered cells', () => {
+  it('marks the event as having images even when no cell is isImage', async () => {
+    mockGetPuzzle.mockResolvedValue(letterImagePuzzle);
+    pool.query.mockResolvedValue({rows: []});
+
+    await addInitialGameEvent('g1', 'p1', {userId: 'owner'});
+
+    const stored = pool.query.mock.calls[0][1][4];
+    expect(stored.params.game.images).toBeUndefined();
+    expect(stored.params.game.hasImages).toBe(true);
+    expect(stored.params.game.grid.flat().some((cell: any) => cell.isImage)).toBe(false);
+  });
+
+  it('does not mark a puzzle without images', async () => {
+    mockGetPuzzle.mockResolvedValue(plainPuzzle);
+    pool.query.mockResolvedValue({rows: []});
+
+    await addInitialGameEvent('g1', 'p1', {userId: 'owner'});
+
+    expect(pool.query.mock.calls[0][1][4].params.game.hasImages).toBeUndefined();
+  });
+});
+
 describe('getGameEvents: images', () => {
+  it('restores images on lettered cells from the hasImages marker', async () => {
+    mockGetSnapshot.mockResolvedValue(null);
+    mockGetPuzzle.mockResolvedValue(letterImagePuzzle);
+    const create = createEvent({grid: [[{value: ''}]], hasImages: true});
+    pool.query.mockResolvedValueOnce({rows: [{event_payload: create}]});
+
+    const [loaded] = await getGameEvents('g1');
+
+    expect(loaded.params.game.images).toEqual(letterImagePuzzle.images);
+  });
+
   it('restores images from the puzzle for an in-progress game', async () => {
     mockGetSnapshot.mockResolvedValue(null);
     mockGetPuzzle.mockResolvedValue(imagePuzzle);
