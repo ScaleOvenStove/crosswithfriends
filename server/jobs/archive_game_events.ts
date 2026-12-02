@@ -22,6 +22,7 @@
  * Environment variables:
  *   DRY_RUN            - Set to "1" for read-only mode (default: 0)
  *   ABANDON_DAYS       - Inactivity threshold for abandoned games in days (default: 90)
+ *   ABANDON_MAX_EVENTS - Abandoned-game events deleted per run (default: 1000000)
  *   EXPIRE_REPLAY_DAYS - Auto-expire replay_retained after N days, 0 = disabled (default: 0)
  *   DELETE_BATCH_SIZE  - Gids per DELETE statement (default: 50)
  *   THROTTLE_MS        - Pause after each DELETE and discovery page, in ms (default: 250)
@@ -144,6 +145,13 @@ const DELETE_BATCH_SIZE = intEnv('DELETE_BATCH_SIZE', 50, 1);
 // short and give the app's inserts room to commit in between.
 const THROTTLE_MS = intEnv('THROTTLE_MS', 250, 0);
 
+// Category 2 deletes per run. Lowering ABANDON_DAYS makes every game idle
+// between the new and old thresholds abandoned at once (~10M events per 30
+// days of change), and a single night of that would fill the disk with WAL,
+// which is held until checkpointed and archived. The cap spreads such a
+// backlog over several nights; ordinary nights delete ~350k and never reach it.
+const ABANDON_MAX_EVENTS = intEnv('ABANDON_MAX_EVENTS', 1_000_000, 1);
+
 // Category 4 (create-event slimming). Off unless SLIM_CREATE_EVENTS is set:
 // "dry" only reports what it would slim, "1" rewrites. The global DRY_RUN
 // forces dry mode too. Gated separately because the backend must be able to
@@ -176,12 +184,21 @@ interface CleanupStats {
 /**
  * Run a batched DELETE (or its COUNT equivalent in dry-run mode) over the
  * given gids, DELETE_BATCH_SIZE gids per statement. Both statements take the
- * gid batch as $1. Returns total rows affected.
+ * gid batch as $1. Returns total rows affected and how many gids it got
+ * through: with a `budget`, it stops after the batch that reaches it, so a
+ * run overshoots by at most one batch.
  */
-async function processGidBatches(gids: string[], deleteSql: string, countSql: string): Promise<number> {
+async function processGidBatches(
+  gids: string[],
+  deleteSql: string,
+  countSql: string,
+  budget = Infinity
+): Promise<{affected: number; gidsDone: number}> {
   let affected = 0;
-  for (let i = 0; i < gids.length; i += DELETE_BATCH_SIZE) {
+  let gidsDone = 0;
+  for (let i = 0; i < gids.length && affected < budget; i += DELETE_BATCH_SIZE) {
     const batch = gids.slice(i, i + DELETE_BATCH_SIZE);
+    gidsDone += batch.length;
     if (DRY_RUN) {
       const {
         rows: [{count}],
@@ -193,7 +210,7 @@ async function processGidBatches(gids: string[], deleteSql: string, countSql: st
       await sleep(THROTTLE_MS);
     }
   }
-  return affected;
+  return {affected, gidsDone};
 }
 
 // Category 1 delete re-checks replay_retained at delete time, so a keep-replay
@@ -262,7 +279,7 @@ async function cleanupSolvedGames(): Promise<CleanupStats> {
     const gids = rows.filter((r) => r.needs_cleanup).map((r) => r.gid);
     if (gids.length > 0) {
       stats.gamesProcessed += gids.length;
-      stats.eventsDeleted += await processGidBatches(gids, SOLVED_DELETE_SQL, SOLVED_COUNT_SQL);
+      stats.eventsDeleted += (await processGidBatches(gids, SOLVED_DELETE_SQL, SOLVED_COUNT_SQL)).affected;
     }
 
     if (rows.length < DISCOVERY_PAGE_SIZE) break;
@@ -285,6 +302,7 @@ async function cleanupSolvedGames(): Promise<CleanupStats> {
  */
 async function cleanupAbandonedGames(): Promise<CleanupStats> {
   const stats: CleanupStats = {category: 'abandoned', gamesProcessed: 0, eventsDeleted: 0};
+  let capped = false;
 
   let lastGid = '';
   for (;;) {
@@ -310,12 +328,21 @@ async function cleanupAbandonedGames(): Promise<CleanupStats> {
 
     const gids = rows.filter((r) => r.abandoned).map((r) => r.gid);
     if (gids.length > 0) {
-      stats.gamesProcessed += gids.length;
-      const affected = await processGidBatches(gids, ABANDONED_DELETE_SQL, ABANDONED_COUNT_SQL);
+      const {affected, gidsDone} = await processGidBatches(
+        gids,
+        ABANDONED_DELETE_SQL,
+        ABANDONED_COUNT_SQL,
+        ABANDON_MAX_EVENTS - stats.eventsDeleted
+      );
+      stats.gamesProcessed += gidsDone;
       stats.eventsDeleted += affected;
       console.log(
-        `  ${DRY_RUN ? '[DRY RUN] Would delete' : 'Deleted'} ${affected} events from ${gids.length} abandoned games (through gid ${lastGid})`
+        `  ${DRY_RUN ? '[DRY RUN] Would delete' : 'Deleted'} ${affected} events from ${gidsDone} abandoned games (through gid ${gids[gidsDone - 1]})`
       );
+      if (stats.eventsDeleted >= ABANDON_MAX_EVENTS) {
+        capped = true;
+        break;
+      }
     }
 
     if (rows.length < DISCOVERY_PAGE_SIZE) break;
@@ -323,7 +350,8 @@ async function cleanupAbandonedGames(): Promise<CleanupStats> {
   }
 
   console.log(
-    `  ${DRY_RUN ? '[DRY RUN] Would delete' : 'Deleted'} ${stats.eventsDeleted} events from ${stats.gamesProcessed} abandoned games total`
+    `  ${DRY_RUN ? '[DRY RUN] Would delete' : 'Deleted'} ${stats.eventsDeleted} events from ${stats.gamesProcessed} abandoned games total` +
+      (capped ? `; stopped at ABANDON_MAX_EVENTS=${ABANDON_MAX_EVENTS}, more remain` : '')
   );
   return stats;
 }
