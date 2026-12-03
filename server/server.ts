@@ -19,6 +19,7 @@ import passport from './auth/passport';
 import {optionalAuth} from './auth/middleware';
 import {cleanupExpiredTokens} from './model/refresh_token';
 import {cleanupExpiredEmailTokens, cleanupExpiredResetTokens} from './model/email_token';
+import {httpCompression, SOCKET_PER_MESSAGE_DEFLATE} from './compression';
 
 const app = express();
 app.set('trust proxy', 1); // trust first proxy (Render) so req.ip reflects the real client
@@ -29,6 +30,7 @@ app.use(
     contentSecurityPolicy: false, // disable CSP for now — MUI v4 uses inline styles
   })
 );
+app.use(httpCompression());
 app.use(express.json({limit: '1mb'}));
 app.use(cookieParser());
 app.use(passport.initialize());
@@ -53,6 +55,7 @@ const corsOrigins = getCorsOrigins();
 const io = new Server(server, {
   pingInterval: 2000,
   pingTimeout: 5000,
+  perMessageDeflate: SOCKET_PER_MESSAGE_DEFLATE,
   cors: {
     origin: corsOrigins,
     methods: ['GET', 'POST'],
