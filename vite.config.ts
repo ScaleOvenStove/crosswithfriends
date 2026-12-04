@@ -1,8 +1,42 @@
-import {defineConfig, transformWithEsbuild} from 'vite';
+import {defineConfig, transformWithEsbuild, type Plugin} from 'vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
+import {execSync} from 'child_process';
 import {VitePWA} from 'vite-plugin-pwa';
 import {sentryVitePlugin} from '@sentry/vite-plugin';
+
+// Release name for Sentry: the deployed commit. Render sets RENDER_GIT_COMMIT.
+const SENTRY_RELEASE =
+  process.env.SENTRY_RELEASE ||
+  process.env.RENDER_GIT_COMMIT ||
+  (() => {
+    try {
+      return execSync('git rev-parse HEAD', {stdio: ['ignore', 'pipe', 'ignore']})
+        .toString()
+        .trim();
+    } catch {
+      return undefined;
+    }
+  })();
+
+// Sets window.SENTRY_RELEASE in index.html, which the Sentry SDK reads when
+// Sentry.init is given no release: the same global the plugin's per-chunk
+// injection set, without touching any hashed asset.
+function sentryReleaseInHtml(release: string | undefined): Plugin {
+  return {
+    name: 'sentry-release-in-html',
+    transformIndexHtml() {
+      if (!release) return [];
+      return [
+        {
+          tag: 'script',
+          children: `window.SENTRY_RELEASE=${JSON.stringify({id: release})};`,
+          injectTo: 'head-prepend',
+        },
+      ];
+    },
+  };
+}
 
 export default defineConfig({
   plugins: [
@@ -52,7 +86,15 @@ export default defineConfig({
             org: 'cross-with-friends',
             project: 'javascript-react',
             authToken: process.env.SENTRY_AUTH_TOKEN,
+            // The plugin's default injects the release name into every
+            // chunk, so every deploy renamed every hashed asset, vendor
+            // chunks included, and each returning visitor re-downloaded the
+            // whole app (~330 KB) even when no frontend code changed. Debug
+            // IDs (content-derived) still tie chunks to uploaded source maps;
+            // the release goes in index.html instead, which is never cached.
+            release: {name: SENTRY_RELEASE, inject: false},
           }),
+          sentryReleaseInHtml(SENTRY_RELEASE),
         ]
       : []),
   ],
@@ -86,7 +128,7 @@ export default defineConfig({
       output: {
         manualChunks(id) {
           if (!id.includes('node_modules')) return undefined;
-if (id.includes('/lodash/')) return 'vendor-lodash';
+          if (id.includes('/lodash/')) return 'vendor-lodash';
           if (
             id.includes('/react-dom/') ||
             id.includes('/react/') ||
