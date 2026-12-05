@@ -24,6 +24,15 @@ if (sentryDsn) {
       // Browser extensions
       /feature named .* was not found/,
       /Invalid call to runtime\.sendMessage/,
+      // A script-dispatched (isTrusted: false) unhandledrejection CustomEvent
+      // with no stack or app frames — injected code, not ours (Sentry
+      // JAVASCRIPT-REACT-N). Browser-raised rejections are not CustomEvents.
+      /Event `CustomEvent` \(type=unhandledrejection\) captured as promise rejection/,
+      // Obfuscated identifiers from injected scripts; our bundle has none
+      // (JAVASCRIPT-REACT-8B).
+      /\b_0x[0-9a-f]+ is not defined/,
+      // iOS in-app browser bridge (JAVASCRIPT-REACT-2R)
+      /SCDynimacBridge/,
       // DuckDuckGo Mobile browser internals
       /^invalid origin$/,
       // Cross-origin iframe (extensions / ad blockers)
