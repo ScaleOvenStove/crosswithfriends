@@ -153,7 +153,10 @@ export default class MobileGridControls extends GridControls {
   fitOnScreen(fitCurrentClue) {
     if (!fitCurrentClue && this.state.lastFitOnScreen > Date.now() - 100) return;
 
-    const rect = this.zoomContainer.current.getBoundingClientRect();
+    // The fit timer and viewport listener can outlive the grid's DOM node.
+    const container = this.zoomContainer.current;
+    if (!container) return;
+    const rect = container.getBoundingClientRect();
     let {scale, translateX, translateY} = this.state.transform;
     const {selected, size} = this.props;
 
@@ -277,8 +280,12 @@ export default class MobileGridControls extends GridControls {
     e.preventDefault(); // annoying -- https://www.chromestatus.com/features/5093566007214080
     e.stopPropagation();
 
+    // A touchend can arrive after the tap it ends has unmounted the grid
+    // (Sentry JAVASCRIPT-REACT-3B/3C); there is nothing left to transform.
+    const container = this.zoomContainer.current;
+    if (!container) return;
     const transform = this.state.transform;
-    const rect = this.zoomContainer.current.getBoundingClientRect();
+    const rect = container.getBoundingClientRect();
     const previousAnchors = e.touches.length >= this.state.anchors.length && this.state.anchors;
     const anchors = _.map(e.touches, ({pageX, pageY}, i) => {
       const x = pageX - rect.x;

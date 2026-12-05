@@ -434,3 +434,31 @@ describe('MobileGridControls — hidden box focus hand-off', () => {
     expect(ev.preventDefault).not.toHaveBeenCalled();
   });
 });
+
+// Sentry JAVASCRIPT-REACT-3B/3C: a touchend (or the deferred fit timer) can
+// land after the grid's container has unmounted and the ref is null.
+describe('MobileGridControls — unmounted zoom container', () => {
+  function touchEvent() {
+    return {touches: [], preventDefault: vi.fn(), stopPropagation: vi.fn(), target: null};
+  }
+
+  it('handleTouchMove is a no-op when the container ref is null', () => {
+    const {instance} = makeMobileInstance();
+    instance.zoomContainer = {current: null};
+    expect(() => instance.handleTouchMove(touchEvent())).not.toThrow();
+    expect(instance.setState).not.toHaveBeenCalled();
+  });
+
+  it('handleTouchEnd does not throw when the container ref is null', () => {
+    const {instance} = makeMobileInstance();
+    instance.zoomContainer = {current: null};
+    expect(() => instance.handleTouchEnd(touchEvent())).not.toThrow();
+  });
+
+  it('fitOnScreen is a no-op when the container ref is null', () => {
+    const {instance} = makeMobileInstance();
+    instance.zoomContainer = {current: null};
+    expect(() => instance.fitOnScreen(true)).not.toThrow();
+    expect(instance.setState).not.toHaveBeenCalled();
+  });
+});
