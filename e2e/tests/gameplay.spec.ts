@@ -196,3 +196,29 @@ test.describe('Gameplay - Grid interaction', () => {
     assertNoFatalErrors(consoleErrors);
   });
 });
+
+// Sentry JAVASCRIPT-REACT-5A: the game page fired two identical
+// GET /api/game/:gid/moderation requests on load, one from mount and one from
+// componentDidUpdate, and in Firefox the second sometimes reached the page as
+// an empty body that then failed JSON.parse. A guest's token never changes, so
+// loading a game should ask for moderation state exactly once.
+test.describe('Game page moderation fetch', () => {
+  test('requests moderation state once on load', async ({gamePage}) => {
+    const {page} = gamePage;
+    const moderationRequests: string[] = [];
+    page.on('request', (req) => {
+      if (req.method() === 'GET' && /\/api\/game\/[^/]+\/moderation$/.test(new URL(req.url()).pathname)) {
+        moderationRequests.push(req.url());
+      }
+    });
+
+    // The fixture already loaded a game; reload so the count starts at mount.
+    await page.reload();
+    await expect(page.locator('td.grid--cell').first()).toBeVisible({timeout: 15_000});
+    // A duplicate fired from componentDidUpdate lands within milliseconds of
+    // the first, so a short settle window is enough to catch it.
+    await page.waitForTimeout(1_500);
+
+    expect(moderationRequests).toHaveLength(1);
+  });
+});

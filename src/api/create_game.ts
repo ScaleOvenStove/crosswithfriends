@@ -171,9 +171,20 @@ export async function fetchGameModeration(
 ): Promise<GameModerationState | null> {
   const headers: Record<string, string> = {};
   if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
-  const resp = await fetch(`${SERVER_URL}/api/game/${gid}/moderation`, {headers});
+  const resp = await fetch(`${SERVER_URL}/api/game/${gid}/moderation`, {headers, cache: 'no-store'});
   if (!resp.ok) return null;
-  const body = await resp.json();
+  // Firefox has handed back a 200 with an empty body here (Sentry
+  // JAVASCRIPT-REACT-5A), and a proxy error page can arrive as non-JSON.
+  // Either way there is no moderation state to apply: treat it like a
+  // failed request rather than throwing a SyntaxError at the caller.
+  const text = await resp.text();
+  let body;
+  try {
+    body = text ? JSON.parse(text) : null;
+  } catch {
+    body = null;
+  }
+  if (!body || typeof body !== 'object') return null;
   // Normalize: a server without the restrictions feature deployed yet
   // omits the field. Default to no restrictions so the UI can treat the
   // shape as required.

@@ -510,6 +510,14 @@ describe('GET /game/:gid/moderation', () => {
     expect(res.body.isOwner).toBe(true);
   });
 
+  // Sentry JAVASCRIPT-REACT-5A: a cached/revalidated copy reached Firefox
+  // with an empty body. The state is per-caller and must always be fresh.
+  it('is never cached', async () => {
+    const res = await request(buildApp()).get('/game/g1/moderation');
+
+    expect(res.headers['cache-control']).toBe('no-store');
+  });
+
   it('reports isOwner false for a game with no recorded creator', async () => {
     mockGetGameOwner.mockResolvedValue(null);
 

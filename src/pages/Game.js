@@ -258,6 +258,10 @@ class Game extends Component {
     // refresh). isOwner is server-resolved to handle the case where the
     // owner's creator.dfacId is linked to the authed user but doesn't
     // match the local dfac id (different device, same account).
+    // Record the token used so componentDidUpdate doesn't immediately fire an
+    // identical second request — the back-to-back pair is what preceded the
+    // empty-body parse failures in Firefox (JAVASCRIPT-REACT-5A).
+    this._lastModerationToken = this.context?.accessToken || null;
     this.fetchModerationState(this.state.gid);
     if (this._connectionTimer) clearTimeout(this._connectionTimer);
     this._connectionTimer = setTimeout(() => {
