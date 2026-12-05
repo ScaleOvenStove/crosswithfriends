@@ -339,23 +339,44 @@ export async function getInProgressGames(userId: string): Promise<InProgressGame
   });
 }
 
+/**
+ * Statement timeout for the backfill. It scans every game_events row the
+ * dfac_id ever wrote, which for a long-time player runs past the main pool's
+ * 30s limit (Sentry NODE-EXPRESS-Q). It runs on readPool so a slow backfill
+ * can only hold a heavy-read connection, never one the gameplay write path
+ * needs. The link-identity route throttles it to once per user and dfac_id
+ * a day, which is what makes the longer timeout affordable.
+ */
+export const BACKFILL_STATEMENT_TIMEOUT_MS = 60000;
+
 export async function backfillSolvesForDfacId(userId: string, dfacId: string): Promise<number> {
-  // Find anonymous puzzle_solves for games where this dfac_id participated
-  const result = await pool.query(
-    `INSERT INTO puzzle_solves (pid, gid, solved_time, time_taken_to_solve, user_id, player_count)
-     SELECT ps.pid, ps.gid, ps.solved_time, ps.time_taken_to_solve, $1, ps.player_count
-     FROM puzzle_solves ps
-     WHERE ps.user_id IS NULL
-       AND ps.gid IN (
-         SELECT gid FROM game_events WHERE uid = $2
-         UNION
-         SELECT gid FROM game_events WHERE event_payload->'params'->>'id' = $2
-       )
-     ON CONFLICT DO NOTHING`,
-    [userId, dfacId]
-  );
-  const count = result.rowCount || 0;
-  return count;
+  const client = await readPool.connect();
+  try {
+    await client.query('BEGIN');
+    // SET LOCAL takes no bind parameters; the value is a module constant.
+    await client.query(`SET LOCAL statement_timeout = ${BACKFILL_STATEMENT_TIMEOUT_MS}`);
+    // Find anonymous puzzle_solves for games where this dfac_id participated
+    const result = await client.query(
+      `INSERT INTO puzzle_solves (pid, gid, solved_time, time_taken_to_solve, user_id, player_count)
+       SELECT ps.pid, ps.gid, ps.solved_time, ps.time_taken_to_solve, $1, ps.player_count
+       FROM puzzle_solves ps
+       WHERE ps.user_id IS NULL
+         AND ps.gid IN (
+           SELECT gid FROM game_events WHERE uid = $2
+           UNION
+           SELECT gid FROM game_events WHERE event_payload->'params'->>'id' = $2
+         )
+       ON CONFLICT DO NOTHING`,
+      [userId, dfacId]
+    );
+    await client.query('COMMIT');
+    return result.rowCount || 0;
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
 }
 
 export type SolvedPuzzleType = {

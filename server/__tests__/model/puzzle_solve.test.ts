@@ -1,4 +1,4 @@
-import {pool, resetPoolMocks} from '../../__mocks__/pool';
+import {pool, mockClient, resetPoolMocks} from '../../__mocks__/pool';
 
 jest.mock('../../model/pool', () => require('../../__mocks__/pool'));
 
@@ -6,6 +6,7 @@ import {
   getInProgressGames,
   getUserSolveStats,
   backfillSolvesForDfacId,
+  BACKFILL_STATEMENT_TIMEOUT_MS,
   clearInProgressGamesCache,
 } from '../../model/puzzle_solve';
 
@@ -253,24 +254,51 @@ describe('backfillSolvesForDfacId', () => {
     resetPoolMocks();
   });
 
+  // [BEGIN, SET LOCAL, INSERT, COMMIT] on the transaction client.
+  const insertCall = () => mockClient.query.mock.calls.find(([sql]: [string]) => sql.includes('INSERT'))!;
+
   it('returns rowCount from INSERT...ON CONFLICT DO NOTHING', async () => {
-    pool.query.mockResolvedValueOnce({rowCount: 3});
+    mockClient.query.mockImplementation(async (sql: string) => (sql.includes('INSERT') ? {rowCount: 3} : {}));
     const result = await backfillSolvesForDfacId('user-1', 'dfac-abc');
     expect(result).toBe(3);
   });
 
   it('passes userId and dfacId to the query', async () => {
-    pool.query.mockResolvedValueOnce({rowCount: 0});
+    mockClient.query.mockResolvedValue({rowCount: 0});
     await backfillSolvesForDfacId('user-1', 'dfac-xyz');
-    const params = pool.query.mock.calls[0][1] as any[];
+    const params = insertCall()[1] as any[];
     expect(params[0]).toBe('user-1');
     expect(params[1]).toBe('dfac-xyz');
   });
 
   it('uses ON CONFLICT DO NOTHING so repeated calls are safe', async () => {
-    pool.query.mockResolvedValueOnce({rowCount: 0});
+    mockClient.query.mockResolvedValue({rowCount: 0});
     await backfillSolvesForDfacId('user-1', 'dfac-abc');
-    const sql = pool.query.mock.calls[0][0] as string;
-    expect(sql).toContain('ON CONFLICT DO NOTHING');
+    expect(insertCall()[0]).toContain('ON CONFLICT DO NOTHING');
+  });
+
+  // Sentry NODE-EXPRESS-Q: the main pool's 30s limit is too short for a heavy
+  // player's history, so the backfill raises its own limit inside a transaction.
+  it('raises the statement timeout for its own transaction only', async () => {
+    mockClient.query.mockResolvedValue({rowCount: 0});
+    await backfillSolvesForDfacId('user-1', 'dfac-abc');
+    const sqls = mockClient.query.mock.calls.map(([sql]: [string]) => sql);
+    expect(sqls[0]).toBe('BEGIN');
+    expect(sqls[1]).toBe(`SET LOCAL statement_timeout = ${BACKFILL_STATEMENT_TIMEOUT_MS}`);
+    expect(sqls[sqls.length - 1]).toBe('COMMIT');
+    expect(mockClient.release).toHaveBeenCalled();
+  });
+
+  it('rolls back and releases the client when the insert fails', async () => {
+    const timeout = Object.assign(new Error('canceling statement'), {code: '57014'});
+    mockClient.query.mockImplementation(async (sql: string) => {
+      if (sql.includes('INSERT')) throw timeout;
+      return {};
+    });
+    await expect(backfillSolvesForDfacId('user-1', 'dfac-abc')).rejects.toBe(timeout);
+    const sqls = mockClient.query.mock.calls.map(([sql]: [string]) => sql);
+    expect(sqls).toContain('ROLLBACK');
+    expect(sqls).not.toContain('COMMIT');
+    expect(mockClient.release).toHaveBeenCalled();
   });
 });
