@@ -127,13 +127,18 @@ export const Fencing: React.FC<{gid: string}> = (props) => {
             teamId: nTeamId,
           },
         });
-        sendEvent({
-          type: 'updateCursor',
-          params: {
-            id,
-            cell: getStartingCursorPosition(gameState.game!, nTeamId),
-          },
-        });
+        // A gid with no create event (never created, or its events were
+        // archived) syncs with no game; there is no grid to place a cursor on
+        // (Sentry JAVASCRIPT-REACT-79/6A).
+        if (gameState.game) {
+          sendEvent({
+            type: 'updateCursor',
+            params: {
+              id,
+              cell: getStartingCursorPosition(gameState.game, nTeamId),
+            },
+          });
+        }
       }
     }
   }, [isInitialized]);
