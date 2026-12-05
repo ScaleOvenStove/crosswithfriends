@@ -300,6 +300,11 @@ router.get<{gid: string}>('/:gid/moderation', async (req, res, next) => {
         isOwnerForCaller = isOwner(owner, {userId: payload.userId, dfacIds});
       }
     }
+    // Moderation state must always be fresh (a kick or lock can land at any
+    // time), and isOwner depends on the caller's token. no-store also keeps
+    // browsers from answering a repeat request out of a revalidated cache
+    // entry, which in Firefox surfaced as an empty body (JAVASCRIPT-REACT-5A).
+    res.set('Cache-Control', 'no-store');
     res.json({locked, owner, kickedDfacIds, restrictions, isOwner: isOwnerForCaller});
   } catch (e) {
     next(e);
