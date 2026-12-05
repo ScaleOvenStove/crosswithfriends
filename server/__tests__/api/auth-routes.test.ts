@@ -28,6 +28,7 @@ const userModel = {
   createLocalUser: jest.fn(),
   getUserProfile: jest.fn(),
   linkDfacId: jest.fn(),
+  getUserIdByDfacId: jest.fn(),
   updateDisplayName: jest.fn(),
   updateEmail: jest.fn(),
   updatePasswordHash: jest.fn(),
@@ -842,6 +843,7 @@ describe('POST /auth/link-identity', () => {
   const auth = () => `Bearer ${tokenFor()}`;
 
   it('links the legacy id and reports the backfill count', async () => {
+    userModel.linkDfacId.mockResolvedValue(true);
     mockBackfillSolves.mockResolvedValue(7);
 
     const res = await request(buildApp())
@@ -852,6 +854,72 @@ describe('POST /auth/link-identity', () => {
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ok: true, backfilledSolves: 7});
     expect(userModel.linkDfacId).toHaveBeenCalledWith(USER_ID, 'dfac-legacy');
+  });
+
+  const link = (app = buildApp()) =>
+    request(app).post('/auth/link-identity').set('Authorization', auth()).send({dfacId: 'dfac-legacy'});
+
+  // Sentry NODE-EXPRESS-Q: the client links on every session restore, and
+  // running the full-history backfill each time kept timing out.
+  it('backfills an already-linked id at most once a day', async () => {
+    userModel.linkDfacId.mockResolvedValue(false);
+    userModel.getUserIdByDfacId.mockResolvedValue(USER_ID);
+    mockBackfillSolves.mockResolvedValue(2);
+    const app = buildApp();
+
+    const first = await link(app);
+    const second = await link(app);
+
+    expect(first.body).toEqual({ok: true, backfilledSolves: 2});
+    expect(second.body).toEqual({ok: true, backfilledSolves: 0});
+    expect(mockBackfillSolves).toHaveBeenCalledTimes(1);
+  });
+
+  it('runs the backfill again once the day has passed', async () => {
+    userModel.linkDfacId.mockResolvedValue(false);
+    userModel.getUserIdByDfacId.mockResolvedValue(USER_ID);
+    const now = jest.spyOn(Date, 'now').mockReturnValue(1_000_000_000_000);
+    try {
+      const app = buildApp();
+      await link(app);
+      now.mockReturnValue(1_000_000_000_000 + 24 * 60 * 60 * 1000);
+      await link(app);
+    } finally {
+      now.mockRestore();
+    }
+
+    expect(mockBackfillSolves).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not credit solves from an id linked to another account', async () => {
+    userModel.linkDfacId.mockResolvedValue(false);
+    userModel.getUserIdByDfacId.mockResolvedValue('someone-else');
+
+    const res = await link();
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ok: true, backfilledSolves: 0});
+    expect(mockBackfillSolves).not.toHaveBeenCalled();
+  });
+
+  it('still succeeds when the backfill hits the statement timeout', async () => {
+    userModel.linkDfacId.mockResolvedValue(true);
+    mockBackfillSolves.mockRejectedValue(Object.assign(new Error('canceling statement'), {code: '57014'}));
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const res = await link();
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ok: true, backfilledSolves: 0});
+  });
+
+  it('surfaces backfill errors that are not timeouts', async () => {
+    userModel.linkDfacId.mockResolvedValue(true);
+    mockBackfillSolves.mockRejectedValue(new Error('boom'));
+
+    const res = await link();
+
+    expect(res.status).toBe(500);
   });
 
   it.each([

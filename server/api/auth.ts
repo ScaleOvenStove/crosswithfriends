@@ -10,6 +10,7 @@ import {
   createLocalUser,
   getUserProfile,
   linkDfacId,
+  getUserIdByDfacId,
   updateDisplayName,
   updateEmail,
   updatePasswordHash,
@@ -40,7 +41,7 @@ import {
   validatePasswordResetToken,
 } from '../model/email_token';
 import {sendVerificationEmail, sendPasswordResetEmail} from '../model/mailer';
-import {pool} from '../model/pool';
+import {pool, isTransientReadFailure} from '../model/pool';
 import {backfillSolvesForDfacId, invalidateSolvedPidsCacheForUser} from '../model/puzzle_solve';
 import {invalidateAuthPuzzleStatusCache} from '../model/user_games';
 
@@ -1223,19 +1224,68 @@ router.post('/reset-password', strictLimiter, async (req, res, next) => {
  *       400: {description: Missing dfacId}
  *       429: {description: Rate limited}
  */
+/**
+ * When each (userId, dfacId) pair last ran the solve backfill. The client
+ * calls link-identity on every session restore, and the backfill scans the
+ * dfac_id's whole event history — running it on every page load is what kept
+ * heavy players hitting the statement timeout (Sentry NODE-EXPRESS-Q).
+ * In-memory is enough: losing it on restart costs one extra backfill.
+ */
+const BACKFILL_INTERVAL_MS = 24 * 60 * 60 * 1000;
+const MAX_TRACKED_BACKFILLS = 10000;
+const lastBackfillAt = new Map<string, number>();
+
+function claimBackfillSlot(userId: string, dfacId: string, now = Date.now()): boolean {
+  const key = `${userId}:${dfacId}`;
+  const last = lastBackfillAt.get(key);
+  if (last !== undefined && now - last < BACKFILL_INTERVAL_MS) return false;
+  if (lastBackfillAt.size >= MAX_TRACKED_BACKFILLS) {
+    for (const [k, t] of lastBackfillAt) {
+      if (now - t >= BACKFILL_INTERVAL_MS) lastBackfillAt.delete(k);
+    }
+    // Still full of fresh entries: drop the oldest insertion rather than grow.
+    if (lastBackfillAt.size >= MAX_TRACKED_BACKFILLS) {
+      lastBackfillAt.delete(lastBackfillAt.keys().next().value!);
+    }
+  }
+  lastBackfillAt.set(key, now);
+  return true;
+}
+
 router.post('/link-identity', authLimiter, requireAuth, async (req, res) => {
   const {dfacId} = req.body;
   if (!dfacId || typeof dfacId !== 'string') {
     res.status(400).json({error: 'dfacId is required'});
     return;
   }
-  await linkDfacId(req.authUser!.userId, dfacId);
-  // Always attempt backfill — catches anonymous solves created after initial link.
-  // Uses ON CONFLICT DO NOTHING so repeated calls are safe.
-  const backfilled = await backfillSolvesForDfacId(req.authUser!.userId, dfacId);
+  const userId = req.authUser!.userId;
+  const isNewLink = await linkDfacId(userId, dfacId);
+  // A dfac_id already linked to a different account (a shared browser) must
+  // not credit that account's anonymous solves to this one.
+  if (!isNewLink && (await getUserIdByDfacId(dfacId)) !== userId) {
+    res.json({ok: true, backfilledSolves: 0});
+    return;
+  }
+  // A new link always backfills. An existing one re-runs at most daily, to
+  // catch anonymous solves made since (playing logged out on this device).
+  // Claim unconditionally so a new link also starts the daily window.
+  const slotFree = claimBackfillSlot(userId, dfacId);
+  if (!isNewLink && !slotFree) {
+    res.json({ok: true, backfilledSolves: 0});
+    return;
+  }
+  let backfilled = 0;
+  try {
+    backfilled = await backfillSolvesForDfacId(userId, dfacId);
+  } catch (err) {
+    // The link itself is saved; a backfill that ran out of time or capacity
+    // is retried on a later visit, so don't fail the request over it.
+    if (!isTransientReadFailure(err)) throw err;
+    console.warn('link-identity: solve backfill ran out of time or capacity', {userId});
+  }
   if (backfilled > 0) {
-    invalidateAuthPuzzleStatusCache(req.authUser!.userId);
-    invalidateSolvedPidsCacheForUser(req.authUser!.userId);
+    invalidateAuthPuzzleStatusCache(userId);
+    invalidateSolvedPidsCacheForUser(userId);
   }
   res.json({ok: true, backfilledSolves: backfilled});
 });
