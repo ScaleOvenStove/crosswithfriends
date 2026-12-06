@@ -72,22 +72,28 @@ export async function getPuzzle(pid: string): Promise<PuzzleJson | null> {
 
 export const PUZZLE_SIZE_BUCKET_ORDER = ['Large', 'Standard', 'Midi', 'Mini'] as const;
 
-export function getPuzzleGridMaxDimSql(contentExpr: string): string {
-  return `GREATEST(jsonb_array_length(${contentExpr}->'grid'), jsonb_array_length(${contentExpr}->'grid'->0))`;
+// These read the puzzle list columns (alter_puzzles_add_list_columns.sql),
+// which hold the same values as the content->'...' paths they replace, so the
+// filters and buckets are unchanged without de-TOASTing content per row.
+// `tableAlias` is the puzzles alias in the query ('' for none).
+const col = (tableAlias: string, name: string) => (tableAlias ? `${tableAlias}.${name}` : name);
+
+export function getPuzzleGridMaxDimSql(tableAlias = ''): string {
+  return `GREATEST(${col(tableAlias, 'grid_rows')}, ${col(tableAlias, 'grid_cols')})`;
 }
 
-export function getPuzzleTitleHasMiniSql(contentExpr: string): string {
-  return `(${contentExpr}->'info'->>'title') ~* '\\mmini\\M'`;
+export function getPuzzleTitleHasMiniSql(tableAlias = ''): string {
+  return `(${col(tableAlias, 'title_raw')}) ~* '\\mmini\\M'`;
 }
 
-export function getPuzzleTitleHasMidiSql(contentExpr: string): string {
-  return `(${contentExpr}->'info'->>'title') ~* '\\mmidi\\M'`;
+export function getPuzzleTitleHasMidiSql(tableAlias = ''): string {
+  return `(${col(tableAlias, 'title_raw')}) ~* '\\mmidi\\M'`;
 }
 
-export function getPuzzleSizeBucketSql(contentExpr: string): string {
-  const gridMaxDim = getPuzzleGridMaxDimSql(contentExpr);
-  const titleHasMini = getPuzzleTitleHasMiniSql(contentExpr);
-  const titleHasMidi = getPuzzleTitleHasMidiSql(contentExpr);
+export function getPuzzleSizeBucketSql(tableAlias = ''): string {
+  const gridMaxDim = getPuzzleGridMaxDimSql(tableAlias);
+  const titleHasMini = getPuzzleTitleHasMiniSql(tableAlias);
+  const titleHasMidi = getPuzzleTitleHasMidiSql(tableAlias);
 
   return `CASE
     WHEN ${titleHasMidi} OR (${gridMaxDim} BETWEEN 9 AND 12 AND NOT ${titleHasMini}) THEN 'Midi'
@@ -102,9 +108,9 @@ const buildSizeFilterClause = (sizeFilter: ListPuzzleRequestFilters['sizeFilter'
   const noneSelected = !sizeFilter.Mini && !sizeFilter.Midi && !sizeFilter.Standard && !sizeFilter.Large;
   if (allSelected || noneSelected) return '';
 
-  const gridMaxDim = getPuzzleGridMaxDimSql('content');
-  const titleHasMini = getPuzzleTitleHasMiniSql('content');
-  const titleHasMidi = getPuzzleTitleHasMidiSql('content');
+  const gridMaxDim = getPuzzleGridMaxDimSql();
+  const titleHasMini = getPuzzleTitleHasMiniSql();
+  const titleHasMidi = getPuzzleTitleHasMidiSql();
 
   // Size classification: title takes priority over grid size
   // Mini: title contains "mini" (not "midi"), OR grid ≤8 without "midi" in title
@@ -128,8 +134,8 @@ const buildSizeFilterClause = (sizeFilter: ListPuzzleRequestFilters['sizeFilter'
   return `AND (${conditions.join(' OR ')})`;
 };
 
-const IS_CRYPTIC = `(content->'info'->>'title') ~* '(cryptic|quiptic)'`;
-const IS_CONTEST = `(content->>'contest')::boolean IS TRUE`;
+const IS_CRYPTIC = `title_raw ~* '(cryptic|quiptic)'`;
+const IS_CONTEST = `contest IS TRUE`;
 
 const buildTypeFilterClause = (typeFilter: ListPuzzleRequestFilters['typeFilter']): string => {
   const allSelected = typeFilter.Standard && typeFilter.Cryptic && typeFilter.Contest;
@@ -192,7 +198,7 @@ export async function listPuzzles(
     const parameterizedTitleAuthorFilter = parametersForTitleAuthorFilter
       .map(
         (_s, idx) =>
-          `AND (COALESCE(content->'info'->>'titleOverride', content->'info'->>'title') || ' ' || COALESCE(content->'info'->>'authorOverride', content->'info'->>'author')) ILIKE $${
+          `AND (COALESCE(title_override, title_raw) || ' ' || COALESCE(author_override, author_raw)) ILIKE $${
             idx + parameterOffset
           }`
       )
@@ -246,10 +252,10 @@ export async function listPuzzles(
     const {rows} = await pool.query(
       `
       SELECT puzzles.pid, uploaded_at, is_public, times_solved,
-        content->'info' AS info,
-        jsonb_array_length(content->'grid') AS grid_rows,
-        jsonb_array_length(content->'grid'->0) AS grid_cols,
-        (content->>'contest')::boolean AS contest,
+        info,
+        grid_rows,
+        grid_cols,
+        contest,
         rating_avg,
         rating_count,
         median_solve_ms,
@@ -449,13 +455,13 @@ export async function addPuzzle(
 export async function getUserUploadedPuzzles(userId: string) {
   const {rows} = await readPool.query(
     `SELECT pid,
-            COALESCE(content->'info'->>'titleOverride', content->'info'->>'title') as title,
-            CASE WHEN content->'info'->>'titleOverride' IS NOT NULL THEN content->'info'->>'title' END as original_title,
-            COALESCE(content->'info'->>'authorOverride', content->'info'->>'author') as author,
-            CASE WHEN content->'info'->>'authorOverride' IS NOT NULL THEN content->'info'->>'author' END as original_author,
+            COALESCE(title_override, title_raw) as title,
+            CASE WHEN title_override IS NOT NULL THEN title_raw END as original_title,
+            COALESCE(author_override, author_raw) as author,
+            CASE WHEN author_override IS NOT NULL THEN author_raw END as original_author,
             uploaded_at, times_solved, is_public,
-            jsonb_array_length(content->'grid') as rows,
-            jsonb_array_length(content->'grid'->0) as cols
+            grid_rows as rows,
+            grid_cols as cols
      FROM puzzles
      WHERE uploaded_by = $1
      ORDER BY uploaded_at DESC

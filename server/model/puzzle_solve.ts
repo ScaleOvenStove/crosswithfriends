@@ -84,7 +84,7 @@ export async function getUserSolveStats(userId: string): Promise<{
   byDayCoop: DayOfWeekStats[];
   history: UserSolveHistoryItem[];
 }> {
-  const puzzleSizeBucketSql = getPuzzleSizeBucketSql('p.content');
+  const puzzleSizeBucketSql = getPuzzleSizeBucketSql('p');
 
   // Run size+day stats query and history query in parallel.
   // Both use lightweight JSONB extraction (no full content fetch).
@@ -129,13 +129,13 @@ export async function getUserSolveStats(userId: string): Promise<{
     readPool.query(
       `SELECT
          ps.pid, ps.gid, ps.time_taken_to_solve, ps.solved_time, ps.player_count,
-         COALESCE(p.content->'info'->>'titleOverride', p.content->'info'->>'title') AS title,
-         CASE WHEN p.content->'info'->>'titleOverride' IS NOT NULL THEN p.content->'info'->>'title' END AS original_title,
-         COALESCE(p.content->'info'->>'authorOverride', p.content->'info'->>'author') AS author,
-         CASE WHEN p.content->'info'->>'authorOverride' IS NOT NULL THEN p.content->'info'->>'author' END AS original_author,
-         GREATEST(jsonb_array_length(p.content->'grid'), jsonb_array_length(p.content->'grid'->0))::text
+         COALESCE(p.title_override, p.title_raw) AS title,
+         CASE WHEN p.title_override IS NOT NULL THEN p.title_raw END AS original_title,
+         COALESCE(p.author_override, p.author_raw) AS author,
+         CASE WHEN p.author_override IS NOT NULL THEN p.author_raw END AS original_author,
+         GREATEST(p.grid_rows, p.grid_cols)::text
            || 'x' ||
-         LEAST(jsonb_array_length(p.content->'grid'), jsonb_array_length(p.content->'grid'->0))::text
+         LEAST(p.grid_rows, p.grid_cols)::text
            AS size,
          ${dayOfWeekExtract('p')} AS dow
        FROM puzzle_solves ps
@@ -302,17 +302,17 @@ export async function getInProgressGames(userId: string): Promise<InProgressGame
        SELECT
          ug.gid,
          COALESCE(ce.event_payload->'params'->>'pid', fh.pid::text) AS pid,
-         COALESCE(p.content->'info'->>'titleOverride', p.content->'info'->>'title', p2.content->'info'->>'titleOverride', p2.content->'info'->>'title', 'Untitled') AS title,
-         CASE WHEN COALESCE(p.content->'info'->>'titleOverride', p2.content->'info'->>'titleOverride') IS NOT NULL THEN COALESCE(p.content->'info'->>'title', p2.content->'info'->>'title') END AS original_title,
-         COALESCE(p.content->'info'->>'authorOverride', p.content->'info'->>'author', p2.content->'info'->>'authorOverride', p2.content->'info'->>'author') AS author,
-         CASE WHEN COALESCE(p.content->'info'->>'authorOverride', p2.content->'info'->>'authorOverride') IS NOT NULL THEN COALESCE(p.content->'info'->>'author', p2.content->'info'->>'author') END AS original_author,
+         COALESCE(p.title_override, p.title_raw, p2.title_override, p2.title_raw, 'Untitled') AS title,
+         CASE WHEN COALESCE(p.title_override, p2.title_override) IS NOT NULL THEN COALESCE(p.title_raw, p2.title_raw) END AS original_title,
+         COALESCE(p.author_override, p.author_raw, p2.author_override, p2.author_raw) AS author,
+         CASE WHEN COALESCE(p.author_override, p2.author_override) IS NOT NULL THEN COALESCE(p.author_raw, p2.author_raw) END AS original_author,
          COALESCE(
-           GREATEST(jsonb_array_length(p.content->'grid'), jsonb_array_length(p.content->'grid'->0))::text
+           GREATEST(p.grid_rows, p.grid_cols)::text
              || 'x' ||
-           LEAST(jsonb_array_length(p.content->'grid'), jsonb_array_length(p.content->'grid'->0))::text,
-           GREATEST(jsonb_array_length(p2.content->'grid'), jsonb_array_length(p2.content->'grid'->0))::text
+           LEAST(p.grid_rows, p.grid_cols)::text,
+           GREATEST(p2.grid_rows, p2.grid_cols)::text
              || 'x' ||
-           LEAST(jsonb_array_length(p2.content->'grid'), jsonb_array_length(p2.content->'grid'->0))::text
+           LEAST(p2.grid_rows, p2.grid_cols)::text
          ) AS size,
          ug.last_activity
        FROM user_games ug
@@ -401,9 +401,9 @@ export async function getPuzzleSolves(gids: string[]): Promise<SolvedPuzzleType[
     pool.query(
       `SELECT
         ps.pid, ps.gid, ps.solved_time, ps.time_taken_to_solve,
-        COALESCE(p.content->'info'->>'titleOverride', p.content->'info'->>'title') AS title,
-        jsonb_array_length(p.content->'grid') AS grid_rows,
-        jsonb_array_length(p.content->'grid'->0) AS grid_cols
+        COALESCE(p.title_override, p.title_raw) AS title,
+        p.grid_rows AS grid_rows,
+        p.grid_cols AS grid_cols
       FROM puzzle_solves ps
       JOIN puzzles p ON ps.pid = p.pid
       WHERE ps.gid = ANY($1)
