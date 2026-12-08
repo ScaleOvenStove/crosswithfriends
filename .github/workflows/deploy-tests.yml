@@ -177,4 +177,7 @@ jobs:
         env:
           K6_PROFILE: smoke
           BASE_URL: ${{ env.BASE_URL }}
+          # The frontend proxies only /api/*; Socket.IO is served by the backend
+          # host directly, the testing frontend's VITE_API_URL.
+          WS_BASE_URL: https://testingbackend.crosswithfriends.com
         run: k6 run loadtest/websocket.js --summary-trend-stats="avg,min,med,max,p(90),p(95),p(99)"
