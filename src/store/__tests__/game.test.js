@@ -302,6 +302,34 @@ describe('optimistic events', () => {
 
 // ---- Concurrent direct sends ----
 
+describe('restoring the offline queue on load', () => {
+  const queued = [
+    {id: 'q1', type: 'updateCell', timestamp: 1, params: {cell: {r: 0, c: 0}, value: 'A'}},
+    {id: 'q2', type: 'updateClock', timestamp: 2, params: {action: 'pause'}},
+  ];
+
+  it('re-emits events queued by an earlier page load as optimistic, in order', async () => {
+    localStorage.setItem('offline_queue_test-123', JSON.stringify(queued));
+    const game = makeGame();
+    const optimistic = [];
+    game.on('wsOptimisticEvent', (event) => optimistic.push(event));
+    mockSocket.connected = false;
+
+    const attaching = game.attach();
+    // Emitted synchronously, before the socket even resolves.
+    expect(optimistic.map((e) => e.id)).toEqual(['q1', 'q2']);
+    await attaching;
+  });
+
+  it('emits nothing when the queue is empty', async () => {
+    const game = makeGame();
+    const optimistic = [];
+    game.on('wsOptimisticEvent', (event) => optimistic.push(event));
+    await game.attach();
+    expect(optimistic).toEqual([]);
+  });
+});
+
 describe('events whose direct sends time out together', () => {
   afterEach(() => {
     emitAsyncWithTimeout.mockImplementation(() => Promise.resolve());
