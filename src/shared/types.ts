@@ -198,10 +198,13 @@ export interface CreateGameRequest {
 
 export interface GetGameResponse {
   gid: string;
+  pid: string;
   title: string;
   author: string;
-  duration: number;
+  solved: boolean;
+  duration: number | null; // solve time in ms; null while unsolved
   size: string;
+  solutionHash: string;
 }
 
 export interface RecordSolveRequest {
