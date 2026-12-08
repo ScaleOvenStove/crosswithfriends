@@ -153,7 +153,11 @@ export default function () {
 
       const syncAck = parseAck(msg, SYNC_ACK);
       if (syncAck !== undefined) {
-        didSync = Array.isArray(syncAck);
+        // Every seeded game's history starts with a create event. The server
+        // answers a failed history read with [] rather than an error, so an
+        // array alone proves nothing: a query timeout or a missing seed would
+        // still count as synced.
+        didSync = Array.isArray(syncAck) && syncAck.some((event) => event && event.type === 'create');
         if (!didSync) console.error(`sync_all_game_events failed for ${gid}: ${msg.slice(0, 200)}`);
         return;
       }
