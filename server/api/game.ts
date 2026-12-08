@@ -2,9 +2,9 @@ import * as Sentry from '@sentry/node';
 import express from 'express';
 import {CreateGameResponse, CreateGameRequest, InfoJson, GetGameResponse} from '../../src/shared/types';
 
-import {addInitialGameEvent} from '../model/game';
+import {addInitialGameEvent, getGamePid} from '../model/game';
 import {getPuzzleSolves, invalidateInProgressCacheForUser} from '../model/puzzle_solve';
-import {getPuzzleInfo} from '../model/puzzle';
+import {getPuzzle, hashSolutionGrid} from '../model/puzzle';
 import {verifyAccessToken} from '../auth/jwt';
 import {dismissGameForUser, undismissGameForUser} from '../model/game_dismissal';
 import {
@@ -120,7 +120,11 @@ router.post<{}, CreateGameResponse | {error: string}, CreateGameRequest>(
  *   get:
  *     tags: [Games]
  *     summary: Get game details
- *     description: Returns game info including title, author, solve duration, and size.
+ *     description: >
+ *       Returns game info for any game, solved or not: the puzzle it was created for,
+ *       title, author, size, whether it has been solved and (if so) the solve time, plus a
+ *       hash of the solution grid. The hash lets a client recognize the same puzzle across
+ *       different pids (re-uploads) without exposing the answers.
  *     parameters:
  *       - in: path
  *         name: gid
@@ -136,31 +140,45 @@ router.post<{}, CreateGameResponse | {error: string}, CreateGameRequest>(
  *               type: object
  *               properties:
  *                 gid: {type: string}
+ *                 pid: {type: string}
  *                 title: {type: string}
  *                 author: {type: string}
- *                 duration: {type: number, description: Solve time in ms}
+ *                 solved: {type: boolean}
+ *                 duration: {type: number, nullable: true, description: Solve time in ms, null if unsolved}
  *                 size: {type: string}
+ *                 solutionHash:
+ *                   type: string
+ *                   description: >
+ *                     Hex SHA-256 of JSON.stringify(solution grid), each cell upper-cased and
+ *                     black squares as ".".
  *       404: {description: Game not found}
  */
 router.get<{gid: string}, GetGameResponse>('/:gid', async (req, res) => {
   try {
     const {gid} = req.params;
 
-    const puzzleSolves = await getPuzzleSolves([gid]);
-
-    if (puzzleSolves.length === 0) {
+    const [solve] = await getPuzzleSolves([gid]);
+    const pid = solve?.pid ?? (await getGamePid(gid));
+    if (!pid) {
       return res.sendStatus(404);
     }
 
-    const gameState = puzzleSolves[0];
-    const puzzleInfo = (await getPuzzleInfo(gameState.pid)) as InfoJson;
+    const puzzle = await getPuzzle(pid);
+    if (!puzzle) {
+      return res.sendStatus(404);
+    }
+    const info = (puzzle.info || {}) as InfoJson & {titleOverride?: string};
+    const grid = puzzle.grid || [];
 
     res.json({
       gid,
-      title: gameState.title,
-      author: puzzleInfo?.author || 'Unknown',
-      duration: gameState.time_taken_to_solve,
-      size: gameState.size,
+      pid,
+      title: solve?.title ?? (info.titleOverride || info.title || 'Untitled'),
+      author: info.author || 'Unknown',
+      solved: Boolean(solve),
+      duration: solve ? solve.time_taken_to_solve : null,
+      size: solve?.size ?? `${grid.length}x${grid[0]?.length ?? 0}`,
+      solutionHash: hashSolutionGrid(grid),
     });
   } catch (error) {
     Sentry.captureException(error);
