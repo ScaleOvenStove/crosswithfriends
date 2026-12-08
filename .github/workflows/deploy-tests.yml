@@ -61,8 +61,10 @@ jobs:
             echo "Skipping — TESTING_DB_URL secret not configured (fork?)"
             exit 0
           fi
-          psql "$DATABASE_URL" -f loadtest/seed.sql
-          psql "$DATABASE_URL" -f e2e/fixtures/seed-e2e.sql
+          # ON_ERROR_STOP: without it psql reports an aborted transaction as
+          # success, and the e2e fixture puzzle silently never gets inserted.
+          psql -v ON_ERROR_STOP=1 "$DATABASE_URL" -f loadtest/seed.sql
+          psql -v ON_ERROR_STOP=1 "$DATABASE_URL" -f e2e/fixtures/seed-e2e.sql
 
   playwright:
     name: Playwright E2E
