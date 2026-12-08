@@ -260,6 +260,21 @@ describe('shouldSendClockKeepalive', () => {
     expect(shouldSendClockKeepalive(running(45_000), {lastSentAt: Date.now() - 15_000})).toBe(true);
   });
 
+  it('does not undo a pause the server has not echoed yet', () => {
+    const clockEvent = (action) => ({type: 'updateClock', params: {action}});
+    const letter = {type: 'updateCell', params: {}};
+    expect(shouldSendClockKeepalive(running(45_000), {pendingEvents: [clockEvent('pause')]})).toBe(false);
+    expect(shouldSendClockKeepalive(running(45_000), {pendingEvents: [clockEvent('pause'), letter]})).toBe(
+      false
+    );
+    expect(shouldSendClockKeepalive(running(45_000), {pendingEvents: [clockEvent('reset')]})).toBe(false);
+    // A later start supersedes the pause, and unrelated pending events don't block.
+    expect(
+      shouldSendClockKeepalive(running(45_000), {pendingEvents: [clockEvent('pause'), clockEvent('start')]})
+    ).toBe(true);
+    expect(shouldSendClockKeepalive(running(45_000), {pendingEvents: [letter]})).toBe(true);
+  });
+
   it('measures the age in server time, not skewed local time', () => {
     // Device 40s slow: lastUpdated is 30s ahead of the local clock, yet the tick was 10s ago.
     recordServerTimestamp(Date.now() + 40_000);

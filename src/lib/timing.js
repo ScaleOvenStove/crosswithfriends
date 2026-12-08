@@ -115,8 +115,21 @@ export const CLOCK_KEEPALIVE_AFTER_MS = MAX_CLOCK_INCREMENT / 2;
 // otherwise send another.
 export const CLOCK_KEEPALIVE_RESEND_MS = 10 * 1000;
 
-export const shouldSendClockKeepalive = (clock, {solved = false, lastSentAt = 0} = {}) => {
+// pendingEvents are this tab's events the server has not echoed yet (sent and
+// awaiting an ack, or queued offline). The reducer leaves clock.paused alone
+// for optimistic events, so a pause the user just clicked is invisible in
+// `clock` until it comes back — and a keepalive sent in that window would land
+// after it on the server and silently undo it. Defer to the user's latest
+// clock action instead.
+const PAUSING_CLOCK_ACTIONS = new Set(['pause', 'reset']);
+
+export const shouldSendClockKeepalive = (
+  clock,
+  {solved = false, lastSentAt = 0, pendingEvents = []} = {}
+) => {
   if (solved || !clock || clock.paused || !clock.lastUpdated) return false;
+  const lastClockAction = pendingEvents.findLast((event) => event?.type === 'updateClock')?.params?.action;
+  if (PAUSING_CLOCK_ACTIONS.has(lastClockAction)) return false;
   if (Date.now() - lastSentAt < CLOCK_KEEPALIVE_RESEND_MS) return false;
   return serverNow() - clock.lastUpdated >= CLOCK_KEEPALIVE_AFTER_MS;
 };

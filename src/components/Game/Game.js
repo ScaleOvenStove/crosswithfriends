@@ -196,7 +196,8 @@ export default class Game extends Component {
     }
     this.gameModel.updateCursor(r, c, id);
     const {clock, solved} = this.game;
-    if (shouldSendClockKeepalive(clock, {solved, lastSentAt: this.lastClockKeepaliveAt})) {
+    const pendingEvents = this.props.historyWrapper?.optimisticEvents;
+    if (shouldSendClockKeepalive(clock, {solved, lastSentAt: this.lastClockKeepaliveAt, pendingEvents})) {
       this.lastClockKeepaliveAt = Date.now();
       this.gameModel.updateClock('start');
     }
