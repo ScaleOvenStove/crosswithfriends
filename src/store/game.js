@@ -606,6 +606,16 @@ export default class Game extends EventEmitter {
   }
 
   async attach() {
+    // Events still queued from an earlier page load were optimistic there, but
+    // that page's history wrapper is gone. Hand them to this one before the
+    // socket connects. Usually the flush below drains them before the grid
+    // even renders, but when it stops early (a send times out or the server
+    // answers with a transient error) the sync still runs and the game opens
+    // with them unsent. Without this the board would then lack letters the
+    // player typed, and the clock keepalive could not see a queued pause and
+    // would queue a start behind it. Each optimistic copy is dropped by id when
+    // its echo arrives.
+    loadOfflineQueue(this.gid).forEach((event) => this.emitOptimisticEvent(event));
     const websocketPromise = this.connectToWebsocket().then(async () => {
       // join_game was rejected (banned/locked). Don't flush queued events
       // (server would reject them anyway) and don't sync history.

@@ -98,8 +98,11 @@ class Game extends Component {
     this.historyWrapper = new HistoryWrapper();
     this.gameModel.on('wsCreateEvent', (event) => {
       this.historyWrapper.setCreateEvent(event);
-      // If loaded from a snapshot (already solved), don't re-record the solve
-      if (this.game.solved) {
+      // If loaded from a snapshot (already solved), don't re-record the solve.
+      // Ask the confirmed state only: moves restored from the offline queue are
+      // optimistic, and if they complete the grid they are a solve that still
+      // has to be recorded once the server confirms them, not a past one.
+      if (this.historyWrapper.getConfirmedSnapshot().solved) {
         this.lastRecordedSolve = this.state.gid;
       }
       if (this._connectionTimer) clearTimeout(this._connectionTimer);

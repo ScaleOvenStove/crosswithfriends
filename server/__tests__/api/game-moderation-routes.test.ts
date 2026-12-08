@@ -52,8 +52,8 @@ jest.mock('../../model/user', () => ({
   getUserIdByDfacId: (...a: unknown[]) => mockGetUserIdByDfacId(...a),
 }));
 
-jest.mock('../../model/game', () => ({addInitialGameEvent: jest.fn()}));
-jest.mock('../../model/puzzle', () => ({getPuzzleInfo: jest.fn()}));
+jest.mock('../../model/game', () => ({addInitialGameEvent: jest.fn(), getGamePid: jest.fn()}));
+jest.mock('../../model/puzzle', () => ({getPuzzle: jest.fn(), hashSolutionGrid: jest.fn()}));
 jest.mock('../../model/puzzle_solve', () => ({
   getPuzzleSolves: jest.fn().mockResolvedValue([]),
   invalidateInProgressCacheForUser: jest.fn(),

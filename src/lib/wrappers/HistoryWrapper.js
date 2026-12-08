@@ -85,6 +85,12 @@ export default class HistoryWrapper {
     return this.getSnapshotAtIndex(this.history.length - 1, {optimistic: true});
   }
 
+  // The current snapshot from confirmed events only, without this tab's
+  // unechoed (optimistic) events — for decisions about what the server holds.
+  getConfirmedSnapshot() {
+    return this.getSnapshotAtIndex(this.history.length - 1);
+  }
+
   // this is used for replay
   getSnapshotAt(gameTimestamp) {
     // compute the number of events that have happened

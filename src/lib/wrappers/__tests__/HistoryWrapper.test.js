@@ -65,3 +65,39 @@ describe('HistoryWrapper dedup', () => {
     expect(history.getSnapshot()).toEqual(['A']);
   });
 });
+
+describe('optimistic events restored before the game loads', () => {
+  it('shows them once the create event arrives, and drops each when its echo lands', () => {
+    // A reload restores the offline queue before the socket has delivered
+    // the create event or any history.
+    const history = new HistoryWrapper([], reducer);
+    history.addOptimisticEvent({id: 'q1', value: 'A'});
+    history.addOptimisticEvent({id: 'q2', value: 'B'});
+    expect(history.ready).toBe(false);
+
+    history.setCreateEvent({type: 'create', timestamp: 0});
+    history.addEvent({id: 'earlier', value: 'X', timestamp: 5});
+    expect(history.getSnapshot()).toEqual(['X', 'A', 'B']);
+
+    history.addEvent({id: 'q1', value: 'A', timestamp: 10});
+    expect(history.optimisticEvents.map((e) => e.id)).toEqual(['q2']);
+    expect(history.getSnapshot()).toEqual(['X', 'A', 'B']);
+  });
+});
+
+describe('getConfirmedSnapshot', () => {
+  it('leaves out optimistic events that getSnapshot includes', () => {
+    const history = makeWrapper();
+    history.addEvent({id: 'sent', value: 'A', timestamp: 10});
+    history.addOptimisticEvent({id: 'queued', value: 'B'});
+    expect(history.getSnapshot()).toEqual(['A', 'B']);
+    expect(history.getConfirmedSnapshot()).toEqual(['A']);
+  });
+
+  it('is the bare create state when nothing has been confirmed yet', () => {
+    const history = new HistoryWrapper([], reducer);
+    history.addOptimisticEvent({id: 'queued', value: 'B'});
+    history.setCreateEvent({type: 'create', timestamp: 0});
+    expect(history.getConfirmedSnapshot()).toEqual([]);
+  });
+});
