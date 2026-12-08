@@ -6,6 +6,7 @@ import {
   recordServerTimestamp,
   resetServerTimeOffset,
   serverNow,
+  shouldSendClockKeepalive,
   unaccountedClockTime,
 } from '../timing';
 
@@ -230,5 +231,39 @@ describe('server time offset', () => {
       recordServerTimeExchange({sentAt: local, serverSentAt: undefined, receivedAt: local + 40});
       expect(getServerTimeOffset()).toBe(30_000);
     });
+  });
+});
+
+describe('shouldSendClockKeepalive', () => {
+  beforeEach(() => resetServerTimeOffset());
+
+  const running = (ageMs) => ({paused: false, lastUpdated: Date.now() - ageMs});
+
+  it('stays quiet while the last tick is recent', () => {
+    expect(shouldSendClockKeepalive(running(5_000))).toBe(false);
+  });
+
+  it('fires once the last tick is half the idle cap old, before the clock would freeze', () => {
+    expect(shouldSendClockKeepalive(running(MAX_CLOCK_INCREMENT / 2))).toBe(true);
+    expect(shouldSendClockKeepalive(running(MAX_CLOCK_INCREMENT * 3))).toBe(true);
+  });
+
+  it('never restarts a paused, solved or unstarted clock', () => {
+    expect(shouldSendClockKeepalive({paused: true, lastUpdated: Date.now() - 45_000})).toBe(false);
+    expect(shouldSendClockKeepalive(running(45_000), {solved: true})).toBe(false);
+    expect(shouldSendClockKeepalive(undefined)).toBe(false);
+    expect(shouldSendClockKeepalive({paused: false, lastUpdated: 0})).toBe(false);
+  });
+
+  it('does not resend while an earlier keepalive is still in flight', () => {
+    expect(shouldSendClockKeepalive(running(45_000), {lastSentAt: Date.now() - 2_000})).toBe(false);
+    expect(shouldSendClockKeepalive(running(45_000), {lastSentAt: Date.now() - 15_000})).toBe(true);
+  });
+
+  it('measures the age in server time, not skewed local time', () => {
+    // Device 40s slow: lastUpdated is 30s ahead of the local clock, yet the tick was 10s ago.
+    recordServerTimestamp(Date.now() + 40_000);
+    const lastUpdated = serverNow() - 10_000;
+    expect(shouldSendClockKeepalive({paused: false, lastUpdated})).toBe(false);
   });
 });

@@ -12,6 +12,7 @@ import RatingCompletionModal from './RatingCompletionModal';
 import {toArr} from '../../lib/jsUtils';
 import {toHex, darken, GREENISH} from '../../lib/colors';
 import GridWrapper from '../../lib/wrappers/GridWrapper';
+import {shouldSendClockKeepalive} from '../../lib/timing';
 
 const skipFilledSquaresKey = 'skip-filled-squares';
 const autoAdvanceCursorKey = 'auto-advance-cursor';
@@ -194,6 +195,11 @@ export default class Game extends Component {
       return;
     }
     this.gameModel.updateCursor(r, c, id);
+    const {clock, solved} = this.game;
+    if (shouldSendClockKeepalive(clock, {solved, lastSentAt: this.lastClockKeepaliveAt})) {
+      this.lastClockKeepaliveAt = Date.now();
+      this.gameModel.updateClock('start');
+    }
   };
 
   handleAddPing = ({r, c}) => {

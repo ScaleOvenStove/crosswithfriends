@@ -100,6 +100,27 @@ export const unaccountedClockTime = (clock) => {
   return Math.max(0, Math.min(elapsed, MAX_CLOCK_INCREMENT));
 };
 
+// Cursor moves are ephemeral and never tick the clock (see CLOCK_INVISIBLE_TYPES
+// in reducers/game.js), so a solver who spends a minute tabbing through clues
+// without typing would hit MAX_CLOCK_INCREMENT and see the clock freeze as if
+// idle. Navigation is activity, so while the clock is running the client
+// answers it with a persisted updateClock('start') — a keepalive every client,
+// and every later reload, ticks identically. Sent once the last tick is half
+// the cap old, which keeps an active solver well clear of the cap at a cost of
+// at most two persisted events a minute.
+export const CLOCK_KEEPALIVE_AFTER_MS = MAX_CLOCK_INCREMENT / 2;
+
+// Floor between keepalives from this tab: until the server echoes one back,
+// lastUpdated stays stale, and every cursor move in that window would
+// otherwise send another.
+export const CLOCK_KEEPALIVE_RESEND_MS = 10 * 1000;
+
+export const shouldSendClockKeepalive = (clock, {solved = false, lastSentAt = 0} = {}) => {
+  if (solved || !clock || clock.paused || !clock.lastUpdated) return false;
+  if (Date.now() - lastSentAt < CLOCK_KEEPALIVE_RESEND_MS) return false;
+  return serverNow() - clock.lastUpdated >= CLOCK_KEEPALIVE_AFTER_MS;
+};
+
 // Test seam — the offset is module-level state shared by every game in the tab.
 export const resetServerTimeOffset = () => {
   serverTimeOffset = 0;
