@@ -69,8 +69,11 @@ BEGIN
 END;
 $$;
 
-DROP TRIGGER IF EXISTS puzzles_list_columns ON puzzles;
-CREATE TRIGGER puzzles_list_columns
+-- CREATE OR REPLACE (PG 14+) swaps the trigger in one statement. A separate
+-- DROP + CREATE under autocommit would leave a window where a content update
+-- skips the trigger yet keeps list_cols_version = 1, so the backfill below
+-- would never repair it.
+CREATE OR REPLACE TRIGGER puzzles_list_columns
   BEFORE INSERT OR UPDATE OF content ON puzzles
   FOR EACH ROW EXECUTE FUNCTION puzzles_fill_list_columns();
 
