@@ -84,3 +84,20 @@ describe('optimistic events restored before the game loads', () => {
     expect(history.getSnapshot()).toEqual(['X', 'A', 'B']);
   });
 });
+
+describe('getConfirmedSnapshot', () => {
+  it('leaves out optimistic events that getSnapshot includes', () => {
+    const history = makeWrapper();
+    history.addEvent({id: 'sent', value: 'A', timestamp: 10});
+    history.addOptimisticEvent({id: 'queued', value: 'B'});
+    expect(history.getSnapshot()).toEqual(['A', 'B']);
+    expect(history.getConfirmedSnapshot()).toEqual(['A']);
+  });
+
+  it('is the bare create state when nothing has been confirmed yet', () => {
+    const history = new HistoryWrapper([], reducer);
+    history.addOptimisticEvent({id: 'queued', value: 'B'});
+    history.setCreateEvent({type: 'create', timestamp: 0});
+    expect(history.getConfirmedSnapshot()).toEqual([]);
+  });
+});
