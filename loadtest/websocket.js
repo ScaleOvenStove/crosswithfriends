@@ -7,37 +7,64 @@
 // API with the Socket.IO protocol (EIO=4, transport=websocket).
 //
 // Environment variables:
-//   BASE_URL   – target server (default: http://localhost:3021)
-//   TEST_GIDS  – comma-separated game IDs to join (default: test-game-1)
+//   BASE_URL     – target server (default: http://localhost:3021)
+//   WS_BASE_URL  – where Socket.IO lives, if not at BASE_URL. Deployed
+//                  frontends proxy only /api/* to the backend and answer
+//                  /socket.io/ with index.html, so against one of those this
+//                  must name the backend host (the frontend's VITE_API_URL).
+//   TEST_GIDS    – comma-separated game IDs to join (default: seeded lt-game-*)
 
 import ws from 'k6/ws';
 import {check, sleep} from 'k6';
 import {Rate, Counter, Trend} from 'k6/metrics';
 import {BASE_URL, getStages} from './config.js';
 
-const WS_URL = BASE_URL.replace(/^http/, 'ws');
+const WS_URL = (__ENV.WS_BASE_URL || BASE_URL).replace(/^http/, 'ws');
 
 const connectionDuration = new Trend('ws_connection_duration', true);
+const joinDuration = new Trend('ws_join_duration', true);
 const messagesSent = new Counter('ws_messages_sent');
 const messagesReceived = new Counter('ws_messages_received');
 const connectionErrors = new Rate('ws_connection_errors');
+const joined = new Rate('ws_joined');
+const synced = new Rate('ws_synced');
 
 export const options = {
   stages: getStages(),
   thresholds: {
     ws_connection_errors: ['rate<0.05'], // less than 5% connection failures
     ws_connecting: ['p(95)<2000'], // handshake within 2s
+    // A session that never upgrades raises no 'error' event, so the two above
+    // pass while nothing connects at all. These fail the run instead.
+    checks: ['rate>0.95'],
+    ws_joined: ['rate>0.95'],
+    ws_synced: ['rate>0.95'],
   },
 };
 
-// Socket.IO uses Engine.IO protocol: "4" prefix for EIO v4
-// Message types: 0=open, 2=ping, 3=pong, 4=message
-// Socket.IO packet types (inside message): 0=connect, 2=event, 3=ack
+// Engine.IO packet types: 0=open, 2=ping, 3=pong, 4=message.
+// Socket.IO packet types (inside an Engine.IO message): 0=connect, 2=event,
+// 3=ack, 4=connect_error. An event carrying an ack id is "42<id>[...]" and the
+// server answers it with "43<id>[...]".
+const JOIN_ACK = 1;
+const SYNC_ACK = 2;
 
-function encodeSocketIOEvent(event, data) {
-  // Socket.IO event message: EIO message (4) + SIO event (2) + JSON
-  return '42' + JSON.stringify([event, data]);
+function encodeSocketIOEvent(event, data, ackId) {
+  return `42${ackId ?? ''}${JSON.stringify([event, data])}`;
 }
+
+function parseAck(msg, ackId) {
+  const prefix = `43${ackId}`;
+  if (!msg.startsWith(prefix) || msg[prefix.length] !== '[') return undefined;
+  try {
+    return JSON.parse(msg.slice(prefix.length))[0];
+  } catch {
+    return null;
+  }
+}
+
+// How long each simulated player stays in the game.
+const SESSION_MS = 3000;
 
 export default function () {
   // Default gids from seed.sql (lt-game-1 through lt-game-2000)
@@ -48,85 +75,117 @@ export default function () {
   const socketUrl = `${WS_URL}/socket.io/?EIO=4&transport=websocket`;
 
   const startTime = Date.now();
+  let didJoin = false;
+  let didSync = false;
 
+  // k6 runs these handlers only once this function returns, so nothing here
+  // may block: sleep() would stall the event loop, and a close() at the end of
+  // the function would end the session before any handler ran. Everything
+  // after the upgrade is scheduled with socket.setTimeout instead.
   const res = ws.connect(socketUrl, {}, function (socket) {
-    let connected = false;
+    let joinSentAt = 0;
+
+    const send = (msg) => {
+      socket.send(msg);
+      messagesSent.add(1);
+    };
 
     socket.on('open', function () {
       connectionDuration.add(Date.now() - startTime);
-      connected = true;
     });
 
     socket.on('message', function (msg) {
       messagesReceived.add(1);
 
-      // Engine.IO open packet — respond to start Socket.IO handshake
+      // Engine.IO open packet — start the Socket.IO handshake on namespace /
       if (msg.startsWith('0{')) {
-        // Send Socket.IO connect packet (namespace /)
-        socket.send('40');
+        send('40');
         return;
       }
 
-      // Socket.IO connect ack — we're now connected, join a game
+      // Socket.IO connect ack — join a game, asking for an ack
       if (msg === '40' || msg.startsWith('40{')) {
-        // Join game room
-        socket.send(encodeSocketIOEvent('join_game', gid));
-        messagesSent.add(1);
+        joinSentAt = Date.now();
+        send(encodeSocketIOEvent('join_game', gid, JOIN_ACK));
+        return;
+      }
 
-        // Simulate user activity: send a few game events
-        sleep(0.5);
+      // Socket.IO connect_error (e.g. auth middleware refused us)
+      if (msg.startsWith('44')) {
+        console.error(`Socket.IO connect_error: ${msg}`);
+        socket.close();
+        return;
+      }
 
-        // Send cursor update (ephemeral event — broadcast only, not persisted)
-        socket.send(
-          encodeSocketIOEvent('game_event', {
-            gid,
-            event: {
-              type: 'updateCursor',
-              params: {
-                cell: {r: 0, c: 0},
-                id: `k6-user-${__VU}`,
-                timestamp: Date.now(),
+      const joinAck = parseAck(msg, JOIN_ACK);
+      if (joinAck !== undefined) {
+        if (!joinAck || joinAck.error) {
+          console.error(`join_game failed for ${gid}: ${msg}`);
+          return;
+        }
+        didJoin = true;
+        joinDuration.add(Date.now() - joinSentAt);
+
+        // Simulate user activity once in the room.
+        socket.setTimeout(function () {
+          // Cursor update (ephemeral event — broadcast only, not persisted)
+          send(
+            encodeSocketIOEvent('game_event', {
+              gid,
+              event: {
+                type: 'updateCursor',
+                params: {
+                  cell: {r: 0, c: 0},
+                  id: `k6-user-${__VU}`,
+                  timestamp: Date.now(),
+                },
               },
-            },
-          })
-        );
-        messagesSent.add(1);
+            })
+          );
+        }, 500);
 
-        sleep(0.3);
+        socket.setTimeout(function () {
+          // Request sync (triggers DB read of all game events)
+          send(encodeSocketIOEvent('sync_all_game_events', gid, SYNC_ACK));
+        }, 800);
+        return;
+      }
 
-        // Request sync (triggers DB read of all game events)
-        socket.send(encodeSocketIOEvent('sync_all_game_events', gid));
-        messagesSent.add(1);
+      const syncAck = parseAck(msg, SYNC_ACK);
+      if (syncAck !== undefined) {
+        didSync = Array.isArray(syncAck);
+        if (!didSync) console.error(`sync_all_game_events failed for ${gid}: ${msg.slice(0, 200)}`);
         return;
       }
 
       // Engine.IO ping — respond with pong
       if (msg === '2') {
         socket.send('3');
-        return;
       }
     });
 
     socket.on('error', function (e) {
       connectionErrors.add(1);
-      console.error(`WebSocket error: ${e}`);
+      console.error(`WebSocket error: ${e.error ? e.error() : e}`);
     });
 
-    // Hold connection open to simulate real user session
-    sleep(3);
-
-    // Leave game before disconnecting
-    if (connected) {
-      socket.send(encodeSocketIOEvent('leave_game', gid));
-      messagesSent.add(1);
-    }
-
-    socket.close();
+    // Hold the connection open to simulate a real user session, then leave.
+    socket.setTimeout(function () {
+      if (didJoin) send(encodeSocketIOEvent('leave_game', gid));
+      socket.close();
+    }, SESSION_MS);
   });
 
+  const upgraded = !!res && res.status === 101;
   check(res, {
-    'ws: connected successfully': (r) => r && r.status === 101,
+    'ws: connected successfully': () => upgraded,
   });
+  // Only judge sessions that upgraded: a failed upgrade is already counted
+  // by the check above.
+  if (upgraded) {
+    joined.add(didJoin);
+    synced.add(didSync);
+  }
 
   sleep(1);
 }
