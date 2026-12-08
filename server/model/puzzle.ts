@@ -414,6 +414,16 @@ function computePuzzleHash(puzzle: PuzzleJson): string {
   return crypto.createHash('sha256').update(canonical).digest('hex');
 }
 
+// Stable fingerprint of a puzzle's answers, independent of pid, clues and
+// metadata, so the same grid re-uploaded under another pid hashes the same.
+// Cells are upper-cased and empty/black cells normalized to '.'; JSON keeps
+// rebus cells and row boundaries unambiguous. One-way, so it reveals nothing
+// about the answers to a client that has not solved the puzzle.
+export function hashSolutionGrid(grid: string[][]): string {
+  const normalized = grid.map((row) => row.map((cell) => (cell && cell !== '.' ? cell.toUpperCase() : '.')));
+  return crypto.createHash('sha256').update(JSON.stringify(normalized)).digest('hex');
+}
+
 export async function addPuzzle(
   puzzle: PuzzleJson,
   isPublic = false,
