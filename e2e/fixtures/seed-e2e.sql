@@ -30,6 +30,12 @@
 -- shared testing database — and onto the load-test baseline measured against
 -- it. The create event is what ties a game back to the puzzle, so the gids have
 -- to come from there.
+-- The testing database's role carries a statement_timeout (about 30s) meant for
+-- app queries. This script scans and analyzes game_events, which every
+-- post-deploy run grows, so lift the limit for this session only; otherwise a
+-- timeout aborts the transaction and everything here is silently rolled back.
+SET statement_timeout = 0;
+
 BEGIN;
 
 CREATE TEMP TABLE e2e_gids ON COMMIT DROP AS

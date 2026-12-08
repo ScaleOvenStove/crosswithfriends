@@ -18,6 +18,12 @@
 -- This script is idempotent: it cleans up any existing load test data
 -- before re-inserting, so it's safe to run multiple times.
 
+-- The testing database's role carries a statement_timeout (about 30s) meant for
+-- app queries. This script scans and analyzes game_events, which every
+-- post-deploy run grows, so lift the limit for this session only; otherwise a
+-- timeout aborts the transaction and everything here is silently rolled back.
+SET statement_timeout = 0;
+
 BEGIN;
 
 -- ============================================================
