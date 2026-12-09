@@ -70,6 +70,14 @@ async function backfill() {
           continue;
         }
 
+        // Slim create events (no stored puzzle body) can't be replayed here;
+        // the app rebuilds them from the puzzles table on read instead.
+        const create = eventRows.find((r) => r.event_payload && r.event_payload.type === 'create');
+        if (create && !(create.event_payload.params && create.event_payload.params.game)) {
+          console.log(`  ${gid}: slim create event, skipping`);
+          continue;
+        }
+
         // Replay events through the reducer
         let game = null;
         for (const row of eventRows) {
