@@ -96,12 +96,17 @@ async function attachPuzzleImages(createEvent: any): Promise<void> {
  * A slim create event keeps only pid, version and creator. New games are
  * written that way from the start (addInitialGameEvent), and the archive job
  * strips the puzzle body from solved games' older ones (SLIM_CREATE_EVENTS).
- * Rebuild the body from the puzzles table, plus the snapshot when the game was
- * solved, keeping the stored creator and timestamp. Returns null when the
+ * Rebuild the body from the puzzles table, starting from the snapshot's final
+ * state when one is given and from a fresh board otherwise, keeping the stored
+ * creator and timestamp. Returns null when the
  * puzzle is gone, like a missing create event.
  */
-async function hydrateSlimCreateEvent(createEvent: any, snapshot: any | null): Promise<any | null> {
-  const pid = createEvent.params?.pid ?? snapshot?.pid;
+async function hydrateSlimCreateEvent(
+  createEvent: any,
+  snapshot: any | null,
+  fallbackPid?: string
+): Promise<any | null> {
+  const pid = createEvent.params?.pid ?? snapshot?.pid ?? fallbackPid;
   if (!pid) return null;
   const rebuilt = await buildCreateEventFromPuzzle(pid, snapshot ? snapshot.snapshot : null);
   if (!rebuilt) return null;
@@ -151,11 +156,15 @@ export async function getGameEvents(gid: string) {
   if (createIdx !== -1) {
     const createEvent = events[createIdx];
     if (!createEvent.params?.game) {
-      // A slim create event: a game created since bodies stopped being
-      // stored, or one slimmed after solve whose replay was then retained.
-      // The body has to come from the puzzle, or the client has nothing to
-      // render.
-      const rebuilt = await hydrateSlimCreateEvent(createEvent, snapshot);
+      // A slim create event: the body has to come from the puzzle, or the
+      // client has nothing to render. When history follows it (any unsolved
+      // game, or a solved one whose replay is retained), it must be the fresh
+      // starting board: the client replays the moves on top of it, and a
+      // solved board would reject them. Only a game slimmed after its history
+      // was archived (replay retained afterwards) has nothing to replay, so
+      // its snapshot is the only state there is.
+      const hasHistory = events.length > createIdx + 1;
+      const rebuilt = await hydrateSlimCreateEvent(createEvent, hasHistory ? null : snapshot, snapshot?.pid);
       if (!rebuilt) return [];
       events[createIdx] = rebuilt;
     } else {

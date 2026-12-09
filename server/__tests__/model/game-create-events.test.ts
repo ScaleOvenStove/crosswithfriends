@@ -232,7 +232,7 @@ describe('getGameEvents: slim create events', () => {
     expect(await getGameEvents('g1')).toEqual([]);
   });
 
-  it('rebuilds a slim create event when replay retention was turned back on', async () => {
+  it('uses the snapshot when replay was retained after the history was archived', async () => {
     mockGetSnapshot.mockResolvedValue({...snapshot, replayRetained: true});
     mockGetPuzzle.mockResolvedValue(plainPuzzle);
     pool.query.mockResolvedValueOnce({rows: [{event_payload: createEvent(null)}]});
@@ -240,7 +240,23 @@ describe('getGameEvents: slim create events', () => {
     const [create] = await getGameEvents('g1');
 
     expect(create.params.game.solution).toEqual(plainPuzzle.grid);
+    expect(create.params.game.solved).toBe(true);
+    expect(create.params.game.grid).toBe(snapshot.snapshot.grid);
     expect(create.params.creator).toEqual({userId: 'owner'});
+  });
+
+  it('starts a retained replay from the fresh board, so its moves can be replayed', async () => {
+    mockGetSnapshot.mockResolvedValue({...snapshot, replayRetained: true});
+    mockGetPuzzle.mockResolvedValue(plainPuzzle);
+    const move = {type: 'updateCell', timestamp: 2, params: {cell: {r: 0, c: 0}, value: 'A'}};
+    pool.query.mockResolvedValueOnce({rows: [{event_payload: createEvent(null)}, {event_payload: move}]});
+
+    const [create, ...rest] = await getGameEvents('g1');
+
+    expect(create.params.game).toEqual(legacyBody(plainPuzzle));
+    expect(create.params.game.users).toBeUndefined();
+    expect(create.params.creator).toEqual({userId: 'owner'});
+    expect(rest).toEqual([move]);
   });
 });
 
