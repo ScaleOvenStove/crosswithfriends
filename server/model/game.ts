@@ -4,14 +4,15 @@ import {pool} from './pool';
 import {getPuzzle} from './puzzle';
 import {getGameSnapshot} from './game_snapshot';
 
-/**
- * Build a synthetic create event from the puzzles table + snapshot.
- * Used when the create event has been archived/deleted but the snapshot and puzzle still exist.
- */
-async function buildCreateEventFromPuzzle(pid: string, snapshot: any): Promise<any | null> {
-  const puzzle = await getPuzzle(pid);
-  if (!puzzle) return null;
+const INITIAL_CLOCK = {lastUpdated: 0, totalTime: 0, trueTotalTime: 0, paused: true};
 
+/**
+ * The parts of a game's initial state that come from its puzzle: the board
+ * (makeGrid's numbered, empty grid), aligned clues and puzzle metadata.
+ * Shared by game creation and by rebuilding a slim create event, so a
+ * rebuilt game starts from exactly the board a stored one would have had.
+ */
+function puzzleGameBody(puzzle: any) {
   const {
     info = {},
     grid: solution = [['']],
@@ -24,7 +25,22 @@ async function buildCreateEventFromPuzzle(pid: string, snapshot: any): Promise<a
   const gridObject = makeGrid(solution, images);
   const clues = gridObject.alignClues(puzzle.clues);
   const grid = gridObject.toArray();
-  const snap = snapshot as any;
+  return {info, grid, solution, circles, shades, images, contest: !!contest, clues};
+}
+
+/**
+ * Build a create event from the puzzles table. With a snapshot (a solved
+ * game whose history was archived) the board, users, clock and chat come
+ * from the snapshot and the game is solved; without one, the game starts
+ * fresh, as addInitialGameEvent would have written it.
+ */
+async function buildCreateEventFromPuzzle(pid: string, snapshot: any | null): Promise<any | null> {
+  const puzzle = await getPuzzle(pid);
+  if (!puzzle) return null;
+
+  const {info, grid, solution, circles, shades, images, contest, clues} = puzzleGameBody(puzzle);
+  const solved = !!snapshot;
+  const snap = (snapshot || {}) as any;
 
   return {
     user: '',
@@ -43,10 +59,10 @@ async function buildCreateEventFromPuzzle(pid: string, snapshot: any): Promise<a
         ...(contest ? {contest} : {}),
         chat: snap.chat || {messages: []},
         cursor: {},
-        clock: snap.clock || {lastUpdated: 0, totalTime: 0, trueTotalTime: 0, paused: true},
-        users: snap.users || {},
-        solved: true,
-        ...(contest ? {contestSolved: true} : {}),
+        clock: snap.clock || {...INITIAL_CLOCK},
+        ...(solved ? {users: snap.users || {}} : {}),
+        solved,
+        ...(solved && contest ? {contestSolved: true} : {}),
         clues,
       },
     },
@@ -77,15 +93,17 @@ async function attachPuzzleImages(createEvent: any): Promise<void> {
 }
 
 /**
- * A slimmed create event keeps only pid and creator; the archive job strips
- * the puzzle body from solved games (SLIM_CREATE_EVENTS). Rebuild the body
- * from the puzzles table and the snapshot, keeping the stored creator and
- * timestamp. Returns null when the puzzle is gone, like a missing create event.
+ * A slim create event keeps only pid, version and creator. New games are
+ * written that way from the start (addInitialGameEvent), and the archive job
+ * strips the puzzle body from solved games' older ones (SLIM_CREATE_EVENTS).
+ * Rebuild the body from the puzzles table, plus the snapshot when the game was
+ * solved, keeping the stored creator and timestamp. Returns null when the
+ * puzzle is gone, like a missing create event.
  */
-async function hydrateSlimCreateEvent(createEvent: any, snapshot: any): Promise<any | null> {
+async function hydrateSlimCreateEvent(createEvent: any, snapshot: any | null): Promise<any | null> {
   const pid = createEvent.params?.pid ?? snapshot?.pid;
-  if (!pid || !snapshot) return null;
-  const rebuilt = await buildCreateEventFromPuzzle(pid, snapshot.snapshot);
+  if (!pid) return null;
+  const rebuilt = await buildCreateEventFromPuzzle(pid, snapshot ? snapshot.snapshot : null);
   if (!rebuilt) return null;
   rebuilt.timestamp = createEvent.timestamp ?? rebuilt.timestamp;
   if (createEvent.params?.creator) rebuilt.params.creator = createEvent.params.creator;
@@ -133,8 +151,10 @@ export async function getGameEvents(gid: string) {
   if (createIdx !== -1) {
     const createEvent = events[createIdx];
     if (!createEvent.params?.game) {
-      // Slimmed after solve, then replay retention was turned back on: the
-      // body has to come from the puzzle, or the client has nothing to render.
+      // A slim create event: a game created since bodies stopped being
+      // stored, or one slimmed after solve whose replay was then retained.
+      // The body has to come from the puzzle, or the client has nothing to
+      // render.
       const rebuilt = await hydrateSlimCreateEvent(createEvent, snapshot);
       if (!rebuilt) return [];
       events[createIdx] = rebuilt;
@@ -168,9 +188,16 @@ export async function getGameInfo(gid: string) {
   const res = await pool.query("SELECT event_payload FROM game_events WHERE gid=$1 AND event_type='create'", [
     gid,
   ]);
-  const info = res.rowCount === 1 ? res.rows[0].event_payload.params?.game?.info : undefined;
+  const payload = res.rowCount === 1 ? res.rows[0].event_payload : undefined;
+  const info = payload?.params?.game?.info;
   if (info) {
     return info;
+  }
+
+  // Slim create event (no stored body): the info lives on the puzzle.
+  if (payload?.params?.pid) {
+    const puzzle = await getPuzzle(payload.params.pid);
+    if (puzzle) return puzzle.info || {};
   }
 
   // Create event was archived — fall back to puzzles table via snapshot pid
@@ -244,20 +271,10 @@ export async function addGameEvent(gid: string, event: GameEvent) {
 export type GameCreator = {userId?: string | null; dfacId?: string | null};
 
 export async function addInitialGameEvent(gid: string, pid: string, creator?: GameCreator) {
-  const puzzle = await getPuzzle(pid);
-  if (!puzzle) throw new Error(`Puzzle not found: ${pid}`);
-  const {
-    info = {},
-    grid: solution = [['']],
-    circles = [],
-    shades = [],
-    images = {},
-    contest = false,
-  } = puzzle;
-
-  const gridObject = makeGrid(solution, images);
-  const clues = gridObject.alignClues(puzzle.clues);
-  const grid = gridObject.toArray();
+  // Fail fast on an unknown pid: a slim create event for a missing puzzle
+  // would make a game no one can load.
+  const {rows} = await pool.query('SELECT 1 FROM puzzles WHERE pid = $1', [pid]);
+  if (rows.length === 0) throw new Error(`Puzzle not found: ${pid}`);
 
   // Persist creator identity so we can check ownership later for kick/lock.
   // Only set keys that are actually present so the payload stays compact.
@@ -265,6 +282,10 @@ export async function addInitialGameEvent(gid: string, pid: string, creator?: Ga
   if (creator?.userId) creatorPayload.userId = creator.userId;
   if (creator?.dfacId) creatorPayload.dfacId = creator.dfacId;
 
+  // The create event no longer copies the puzzle (grid, solution, clues,
+  // info: 10-17 KB per game, about 4 GB of game_events). Puzzle content is
+  // never edited in place, so getGameEvents rebuilds the identical initial
+  // board from the puzzles table on read (hydrateSlimCreateEvent).
   const initialEvent = {
     user: '',
     timestamp: Date.now(),
@@ -273,28 +294,6 @@ export async function addInitialGameEvent(gid: string, pid: string, creator?: Ga
       pid,
       version: 1.0,
       ...(Object.keys(creatorPayload).length > 0 ? {creator: creatorPayload} : {}),
-      game: {
-        info,
-        grid,
-        solution,
-        circles,
-        shades,
-        // images are deliberately not stored here: getGameEvents restores
-        // them from the puzzle (see attachPuzzleImages). hasImages tells it to;
-        // the grid's isImage flags can't, since they skip lettered cells.
-        ...(Object.keys(images).length > 0 ? {hasImages: true} : {}),
-        ...(contest ? {contest} : {}),
-        chat: {messages: []},
-        cursor: {},
-        clock: {
-          lastUpdated: 0,
-          totalTime: 0,
-          trueTotalTime: 0,
-          paused: true,
-        },
-        solved: false,
-        clues,
-      },
     },
   };
   await addGameEvent(gid, initialEvent);
