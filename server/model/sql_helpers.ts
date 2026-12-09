@@ -8,13 +8,13 @@ export function dayOfWeekExtract(tableAlias = ''): string {
   const prefix = tableAlias ? `${tableAlias}.` : '';
   return `
   CASE
-    WHEN UPPER(${prefix}content->'info'->>'title') ~ '\\m(MONDAY|MON)\\M' THEN 'Mon'
-    WHEN UPPER(${prefix}content->'info'->>'title') ~ '\\m(TUESDAY|TUE|TUES)\\M' THEN 'Tue'
-    WHEN UPPER(${prefix}content->'info'->>'title') ~ '\\m(WEDNESDAY|WED|WEDS)\\M' THEN 'Wed'
-    WHEN UPPER(${prefix}content->'info'->>'title') ~ '\\m(THURSDAY|THU|THURS)\\M' THEN 'Thu'
-    WHEN UPPER(${prefix}content->'info'->>'title') ~ '\\m(FRIDAY|FRI)\\M' THEN 'Fri'
-    WHEN UPPER(${prefix}content->'info'->>'title') ~ '\\m(SATURDAY|SAT)\\M' THEN 'Sat'
-    WHEN UPPER(${prefix}content->'info'->>'title') ~ '\\m(SUNDAY|SUN)\\M' THEN 'Sun'
+    WHEN UPPER(${prefix}title_raw) ~ '\\m(MONDAY|MON)\\M' THEN 'Mon'
+    WHEN UPPER(${prefix}title_raw) ~ '\\m(TUESDAY|TUE|TUES)\\M' THEN 'Tue'
+    WHEN UPPER(${prefix}title_raw) ~ '\\m(WEDNESDAY|WED|WEDS)\\M' THEN 'Wed'
+    WHEN UPPER(${prefix}title_raw) ~ '\\m(THURSDAY|THU|THURS)\\M' THEN 'Thu'
+    WHEN UPPER(${prefix}title_raw) ~ '\\m(FRIDAY|FRI)\\M' THEN 'Fri'
+    WHEN UPPER(${prefix}title_raw) ~ '\\m(SATURDAY|SAT)\\M' THEN 'Sat'
+    WHEN UPPER(${prefix}title_raw) ~ '\\m(SUNDAY|SUN)\\M' THEN 'Sun'
     ELSE NULL
   END`;
 }

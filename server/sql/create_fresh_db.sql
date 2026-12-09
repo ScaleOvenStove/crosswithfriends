@@ -114,3 +114,8 @@ CREATE EXTENSION IF NOT EXISTS pg_trgm;
 -- 18. refresh_tokens.rotated flag (depends on refresh_tokens)
 -- ============================================================
 \ir alter_refresh_tokens_add_rotated.sql
+
+-- ============================================================
+-- 19. puzzle list columns + trigger (depends on puzzles)
+-- ============================================================
+\ir alter_puzzles_add_list_columns.sql
