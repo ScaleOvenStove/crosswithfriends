@@ -245,6 +245,30 @@ describe('getGameEvents: slim create events', () => {
     expect(create.params.creator).toEqual({userId: 'owner'});
   });
 
+  it('keeps the snapshot when only chat arrived after the history was archived', async () => {
+    mockGetSnapshot.mockResolvedValue({...snapshot, replayRetained: true});
+    mockGetPuzzle.mockResolvedValue(plainPuzzle);
+    const chat = {type: 'chat', timestamp: 3, params: {text: 'gg'}};
+    pool.query.mockResolvedValueOnce({rows: [{event_payload: createEvent(null)}, {event_payload: chat}]});
+
+    const [create, ...rest] = await getGameEvents('g1');
+
+    expect(create.params.game.solved).toBe(true);
+    expect(create.params.game.grid).toBe(snapshot.snapshot.grid);
+    expect(rest).toEqual([chat]);
+  });
+
+  it('starts an unsolved game from the fresh board even with no moves yet', async () => {
+    mockGetSnapshot.mockResolvedValue(null);
+    mockGetPuzzle.mockResolvedValue(plainPuzzle);
+    const join = {type: 'updateDisplayName', timestamp: 3, params: {id: 'u', displayName: 'A'}};
+    pool.query.mockResolvedValueOnce({rows: [{event_payload: createEvent(null)}, {event_payload: join}]});
+
+    const [create] = await getGameEvents('g1');
+
+    expect(create.params.game).toEqual(legacyBody(plainPuzzle));
+  });
+
   it('starts a retained replay from the fresh board, so its moves can be replayed', async () => {
     mockGetSnapshot.mockResolvedValue({...snapshot, replayRetained: true});
     mockGetPuzzle.mockResolvedValue(plainPuzzle);

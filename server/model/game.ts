@@ -115,6 +115,10 @@ async function hydrateSlimCreateEvent(
   return rebuilt;
 }
 
+// Events that change the board. Every solve history has some; events that
+// reach a solved game after its history was archived never do.
+const BOARD_EVENT_TYPES = new Set(['updateCell', 'reveal', 'check', 'reset', 'revealAllClues']);
+
 export async function getGameEvents(gid: string) {
   // Check for a snapshot FIRST — if a non-replay snapshot exists, we only need
   // the create event (1 row) instead of loading the entire event history.
@@ -157,14 +161,17 @@ export async function getGameEvents(gid: string) {
     const createEvent = events[createIdx];
     if (!createEvent.params?.game) {
       // A slim create event: the body has to come from the puzzle, or the
-      // client has nothing to render. When history follows it (any unsolved
-      // game, or a solved one whose replay is retained), it must be the fresh
-      // starting board: the client replays the moves on top of it, and a
-      // solved board would reject them. Only a game slimmed after its history
-      // was archived (replay retained afterwards) has nothing to replay, so
-      // its snapshot is the only state there is.
-      const hasHistory = events.length > createIdx + 1;
-      const rebuilt = await hydrateSlimCreateEvent(createEvent, hasHistory ? null : snapshot, snapshot?.pid);
+      // client has nothing to render. Unsolved games, and solved games whose
+      // solve history is still here (replay retained), start from the fresh
+      // board: the client replays the moves on top of it, and a solved board
+      // would reject them. A solved game whose history was archived before
+      // its replay was retained has nothing to replay, so its snapshot is the
+      // only state there is. Events persisted after the archive (chat, names,
+      // colors) don't make a history: a solved board takes no moves, so only
+      // board events show that the original solve is still present.
+      const keepsSolveHistory = events.slice(createIdx + 1).some((e: any) => BOARD_EVENT_TYPES.has(e?.type));
+      const fromSnapshot = snapshot && !keepsSolveHistory ? snapshot : null;
+      const rebuilt = await hydrateSlimCreateEvent(createEvent, fromSnapshot, snapshot?.pid);
       if (!rebuilt) return [];
       events[createIdx] = rebuilt;
     } else {
