@@ -115,9 +115,29 @@ async function hydrateSlimCreateEvent(
   return rebuilt;
 }
 
-// Events that change the board. Every solve history has some; events that
-// reach a solved game after its history was archived never do.
+// Events that change the board.
 const BOARD_EVENT_TYPES = new Set(['updateCell', 'reveal', 'check', 'reset', 'revealAllClues']);
+
+/**
+ * Whether the events after a solved game's create event still include its
+ * original solve, as opposed to only what arrived after the archive job
+ * deleted that history.
+ *
+ * What tells them apart is the state the first telling event starts from. A
+ * solve history starts unsolved: it opens with a move, or, for a contest game
+ * marked solved with no cell filled in, with markSolved. After the archive the
+ * game is solved, a solved board takes no moves, and the one thing a solved
+ * contest game offers is to unmark it. So leftovers that open with
+ * unmarkSolved, or hold only chat, names and colors, are not a history.
+ */
+function keepsSolveHistory(laterEvents: any[]): boolean {
+  for (const event of laterEvents) {
+    const type = event?.type;
+    if (type === 'unmarkSolved') return false;
+    if (type === 'markSolved' || BOARD_EVENT_TYPES.has(type)) return true;
+  }
+  return false;
+}
 
 export async function getGameEvents(gid: string) {
   // Check for a snapshot FIRST — if a non-replay snapshot exists, we only need
@@ -166,11 +186,9 @@ export async function getGameEvents(gid: string) {
       // board: the client replays the moves on top of it, and a solved board
       // would reject them. A solved game whose history was archived before
       // its replay was retained has nothing to replay, so its snapshot is the
-      // only state there is. Events persisted after the archive (chat, names,
-      // colors) don't make a history: a solved board takes no moves, so only
-      // board events show that the original solve is still present.
-      const keepsSolveHistory = events.slice(createIdx + 1).some((e: any) => BOARD_EVENT_TYPES.has(e?.type));
-      const fromSnapshot = snapshot && !keepsSolveHistory ? snapshot : null;
+      // only state there is, and whatever arrived since is replayed on top of
+      // it (see keepsSolveHistory).
+      const fromSnapshot = snapshot && !keepsSolveHistory(events.slice(createIdx + 1)) ? snapshot : null;
       const rebuilt = await hydrateSlimCreateEvent(createEvent, fromSnapshot, snapshot?.pid);
       if (!rebuilt) return [];
       events[createIdx] = rebuilt;

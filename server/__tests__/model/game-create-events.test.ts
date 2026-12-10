@@ -283,6 +283,48 @@ describe('getGameEvents: slim create events', () => {
     expect(rest).toEqual([chat]);
   });
 
+  // A contest game is solved by markSolved, and nothing requires a cell to be
+  // filled in first, so its whole history can hold no board event at all.
+  it('starts a contest game solved by markSolved alone from the fresh board', async () => {
+    mockGetSnapshot.mockResolvedValue({...snapshot, replayRetained: true});
+    mockGetPuzzle.mockResolvedValue({...plainPuzzle, contest: true});
+    const chat = {type: 'chat', timestamp: 2, params: {text: 'done'}};
+    const mark = {type: 'markSolved', timestamp: 3, params: {}};
+    pool.query.mockResolvedValueOnce({
+      rows: [createEvent(null), chat, mark].map((e) => ({event_payload: e})),
+    });
+
+    const [create, ...rest] = await getGameEvents('g1');
+
+    expect(create.params.game.solved).toBe(false);
+    expect(create.params.game.contestSolved).toBeUndefined();
+    expect(create.params.game.chat).toEqual({messages: []});
+    expect(create.params.game.grid).toEqual(legacyBody(plainPuzzle).grid);
+    expect(rest).toEqual([chat, mark]);
+  });
+
+  // After the archive a solved contest game can be unmarked and edited again.
+  // Those edits belong on top of the solved grid, not on an empty one.
+  it('keeps the snapshot when an archived contest game was unmarked and edited', async () => {
+    mockGetSnapshot.mockResolvedValue({...snapshot, replayRetained: true});
+    mockGetPuzzle.mockResolvedValue({...plainPuzzle, contest: true});
+    const later = [
+      {type: 'unmarkSolved', timestamp: 2, params: {}},
+      {type: 'updateCell', timestamp: 3, params: {cell: {r: 0, c: 0}, value: 'Z'}},
+      {type: 'markSolved', timestamp: 4, params: {}},
+    ];
+    pool.query.mockResolvedValueOnce({
+      rows: [createEvent(null), ...later].map((e) => ({event_payload: e})),
+    });
+
+    const [create, ...rest] = await getGameEvents('g1');
+
+    expect(create.params.game.solved).toBe(true);
+    expect(create.params.game.contestSolved).toBe(true);
+    expect(create.params.game.grid).toBe(snapshot.snapshot.grid);
+    expect(rest).toEqual(later);
+  });
+
   it('starts an unsolved game from the fresh board even with no moves yet', async () => {
     mockGetSnapshot.mockResolvedValue(null);
     mockGetPuzzle.mockResolvedValue(plainPuzzle);

@@ -36,6 +36,12 @@ async function backfill() {
   let totalCreated = 0;
   let totalFailed = 0;
   let round = 0;
+  // Each round starts after the last gid the round before it looked at. A game
+  // this job leaves without a snapshot (a slim create event, a reducer that
+  // produced no grid, an error, or any game on a dry run) still matches the
+  // query, so without the cursor a batch made up of such games would be
+  // selected again every round and nothing behind it would ever be reached.
+  let afterGid = '';
 
   while (true) {
     round += 1;
@@ -43,12 +49,14 @@ async function backfill() {
     const {rows: games} = await pool.query(
       `SELECT DISTINCT ps.gid, ps.pid
        FROM puzzle_solves ps
-       WHERE NOT EXISTS (SELECT 1 FROM game_snapshots gs WHERE gs.gid = ps.gid)
+       WHERE ps.gid > $2
+         AND NOT EXISTS (SELECT 1 FROM game_snapshots gs WHERE gs.gid = ps.gid)
          AND EXISTS (SELECT 1 FROM game_events ge WHERE ge.gid = ps.gid AND ge.event_type = 'create')
        ORDER BY ps.gid
        LIMIT $1`,
-      [BATCH_SIZE]
+      [BATCH_SIZE, afterGid]
     );
+    if (games.length > 0) afterGid = games[games.length - 1].gid;
 
     console.log(`\nRound ${round}: found ${games.length} solved games without snapshots`);
 
