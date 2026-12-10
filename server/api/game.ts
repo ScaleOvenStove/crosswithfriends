@@ -72,6 +72,7 @@ const router = express.Router();
  *               properties:
  *                 gid: {type: string}
  *       404: {description: Puzzle not found}
+ *       409: {description: A game with this gid already exists}
  */
 router.post<{}, CreateGameResponse | {error: string}, CreateGameRequest>(
   '/',
@@ -105,6 +106,11 @@ router.post<{}, CreateGameResponse | {error: string}, CreateGameRequest>(
       if (e instanceof Error && e.message.startsWith('Puzzle not found')) {
         console.error(`[POST /api/game] ${e.message} (gid=${req.body.gid}, pid=${req.body.pid})`);
         res.status(404).json({error: e.message});
+      } else if (e instanceof Error && e.message.startsWith('Game already exists')) {
+        // The client mints each gid from the counter, so this is not a retry
+        // of its own request: the id was already taken by another game.
+        console.error(`[POST /api/game] ${e.message} (pid=${req.body.pid})`);
+        res.status(409).json({error: 'That game id is already in use. Please try again.'});
       } else {
         console.error(`[POST /api/game] Unexpected error (gid=${req.body.gid}, pid=${req.body.pid}):`, e);
         Sentry.captureException(e, {extra: {gid: req.body.gid, pid: req.body.pid}});

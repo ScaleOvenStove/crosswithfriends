@@ -1,3 +1,4 @@
+import {makeGrid} from '../gameUtils';
 import {pool} from './pool';
 
 interface CellState {
@@ -30,18 +31,48 @@ export async function computeGamesProgress(gids: string[]): Promise<Map<string, 
     eventsByGid.set(row.gid, list);
   }
 
+  const boards = await loadSlimCreateBoards(result.rows);
+
   const progressMap = new Map<string, number>();
 
   for (const gid of gids) {
     const events = eventsByGid.get(gid) || [];
-    const percent = computeSingleGameProgress(events);
+    const percent = computeSingleGameProgress(events, boards);
     progressMap.set(gid, percent);
   }
 
   return progressMap;
 }
 
-function computeSingleGameProgress(events: any[]): number {
+type Board = {grid: CellState[][]; solution: string[][]};
+
+/**
+ * Slim create events carry no board, only the pid (see addInitialGameEvent).
+ * Build the initial board for each such pid in one puzzles query, the same
+ * way game creation does, so progress counts the same cells either way.
+ */
+async function loadSlimCreateBoards(rows: any[]): Promise<Map<string, Board>> {
+  const pids = new Set<string>();
+  for (const row of rows) {
+    const payload = row.event_payload;
+    if ((row.event_type || payload?.type) !== 'create' || payload?.params?.game) continue;
+    if (payload?.params?.pid) pids.add(payload.params.pid);
+  }
+  const boards = new Map<string, Board>();
+  if (pids.size === 0) return boards;
+  const {rows: puzzles} = await pool.query(
+    `SELECT pid, content->'grid' AS solution, content->'images' AS images
+     FROM puzzles WHERE pid = ANY($1)`,
+    [[...pids]]
+  );
+  for (const p of puzzles) {
+    const solution = p.solution || [['']];
+    boards.set(p.pid, {grid: makeGrid(solution, p.images || {}).toArray(), solution});
+  }
+  return boards;
+}
+
+function computeSingleGameProgress(events: any[], boards: Map<string, Board> = new Map()): number {
   let grid: CellState[][] | null = null;
   let solution: string[][] | null = null;
 
@@ -50,8 +81,16 @@ function computeSingleGameProgress(events: any[]): number {
     const type = event.event_type || payload.type;
 
     if (type === 'create') {
-      grid = payload.params?.game?.grid;
-      solution = payload.params?.game?.solution;
+      const game = payload.params?.game;
+      if (game) {
+        grid = game.grid;
+        solution = game.solution;
+      } else {
+        const board = boards.get(payload.params?.pid);
+        // Copy the shared board's rows: updates below replace cells in place.
+        grid = board ? board.grid.map((row) => row.slice()) : null;
+        solution = board ? board.solution : null;
+      }
     } else if (type === 'updateCell' && grid) {
       const {cell, value} = payload.params || {};
       const gridCell = cell && grid[cell.r]?.[cell.c];
