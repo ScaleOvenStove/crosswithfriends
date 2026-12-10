@@ -126,14 +126,17 @@ const BOARD_EVENT_TYPES = new Set(['updateCell', 'reveal', 'check', 'reset', 're
  * What tells them apart is the state the first telling event starts from. A
  * solve history starts unsolved: it opens with a move, or, for a contest game
  * marked solved with no cell filled in, with markSolved. After the archive the
- * game is solved, a solved board takes no moves, and the one thing a solved
- * contest game offers is to unmark it. So leftovers that open with
- * unmarkSolved, or hold only chat, names and colors, are not a history.
+ * game is solved, and a solved board takes no moves: all it offers is "Reset
+ * this game", which sends a reset with force set (the reducer ignores any
+ * other reset on a solved board), and, for a contest game, unmarking it. So
+ * leftovers that open with either of those, or hold only chat, names and
+ * colors, are not a history.
  */
 function keepsSolveHistory(laterEvents: any[]): boolean {
   for (const event of laterEvents) {
     const type = event?.type;
     if (type === 'unmarkSolved') return false;
+    if (type === 'reset' && event.params?.force) return false;
     if (type === 'markSolved' || BOARD_EVENT_TYPES.has(type)) return true;
   }
   return false;

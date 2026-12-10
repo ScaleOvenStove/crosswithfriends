@@ -325,6 +325,47 @@ describe('getGameEvents: slim create events', () => {
     expect(rest).toEqual(later);
   });
 
+  // "Play Again > Reset this game" on a solved board sends a forced reset. It
+  // clears the grid, but the players and chat exist only in the snapshot.
+  it('keeps the snapshot when an archived game was reset to play again', async () => {
+    const chat = {messages: [{text: 'gg', senderId: 'u', sender: 'A', timestamp: 1}]};
+    const solved = {...snapshot.snapshot, chat};
+    mockGetSnapshot.mockResolvedValue({...snapshot, snapshot: solved, replayRetained: true});
+    mockGetPuzzle.mockResolvedValue(plainPuzzle);
+    const later = [
+      {type: 'reset', timestamp: 2, params: {scope: [{r: 0, c: 0}], force: true}},
+      {type: 'updateCell', timestamp: 3, params: {cell: {r: 0, c: 0}, value: 'A'}},
+    ];
+    pool.query.mockResolvedValueOnce({
+      rows: [createEvent(null), ...later].map((e) => ({event_payload: e})),
+    });
+
+    const [create, ...rest] = await getGameEvents('g1');
+
+    expect(create.params.game.grid).toBe(solved.grid);
+    expect(create.params.game.chat).toBe(chat);
+    expect(create.params.game.users).toBe(solved.users);
+    expect(rest).toEqual(later);
+  });
+
+  // An unforced reset is an ordinary move on an unsolved board.
+  it('starts from the fresh board when the retained history opens with a plain reset', async () => {
+    mockGetSnapshot.mockResolvedValue({...snapshot, replayRetained: true});
+    mockGetPuzzle.mockResolvedValue(plainPuzzle);
+    const later = [
+      {type: 'reset', timestamp: 2, params: {scope: [{r: 0, c: 0}], force: false}},
+      {type: 'updateCell', timestamp: 3, params: {cell: {r: 0, c: 0}, value: 'A'}},
+    ];
+    pool.query.mockResolvedValueOnce({
+      rows: [createEvent(null), ...later].map((e) => ({event_payload: e})),
+    });
+
+    const [create] = await getGameEvents('g1');
+
+    expect(create.params.game.solved).toBe(false);
+    expect(create.params.game.grid).toEqual(legacyBody(plainPuzzle).grid);
+  });
+
   it('starts an unsolved game from the fresh board even with no moves yet', async () => {
     mockGetSnapshot.mockResolvedValue(null);
     mockGetPuzzle.mockResolvedValue(plainPuzzle);
