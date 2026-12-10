@@ -76,6 +76,15 @@ fatal for any spec that asserts on the selected clue. `seed-e2e.sql` inserts
 fixed (across 1/6/7/8/9, down 1/2/3/4/5). The `gamePage` fixture and the
 multiplayer spec navigate straight to it; override with `E2E_PID`.
 
+**One game per gid.** The client mints gids as `<gid_counter>-<word>`, with the
+word drawn from about a hundred, and `POST /api/game` answers 409 for a gid that
+already has a game. `loadtest/seed.sql` therefore only ever moves `gid_counter`
+forward, past every numeric gid already in the database. It used to reset the
+counter to a fixed value on every deploy of the testing environment, which
+re-issued gids that still held games from earlier runs: two create events under
+one gid, which no fresh local database ever has. If a deployed run fails where
+a local one passes, look at what the shared database has accumulated.
+
 `VITE_USE_LOCAL_SERVER` switches Playwright's `webServer` to `pnpm devfrontend`,
 which points the app at `:3021`. This is what the `e2e` job in `ci.yml` does, and
 it is the only configuration in which the whole suite runs.

@@ -187,8 +187,28 @@ FROM generate_series(1, 50) AS i;
 -- 3. GAMES + GAME_EVENTS (~2000 games, ~10 events each = ~20K events)
 -- ============================================================
 
--- Advance the gid counter past our seed range
-SELECT setval('gid_counter', 100002000);
+-- Advance the gid counter past our seed range, and never move it backwards.
+--
+-- This used to be a plain setval to 100002000, which on the testing database
+-- rewound the counter on every deploy. Games the Playwright suite creates get
+-- `<counter>-<word>` gids, with the word drawn from about a hundred, and only
+-- the fixture puzzle's games are cleaned up afterwards (seed-e2e.sql). After
+-- enough deploys each low counter value had 30 to 50 old games under it, so a
+-- new game had that chance in a hundred of being created on top of one of
+-- them: two create events under one gid, and a page that showed the wrong
+-- board or, once create events stopped carrying the board, no board at all.
+--
+-- So the counter also clears every numeric gid already in use, whichever run
+-- or person made it. On a fresh database this is still 100002000.
+SELECT setval(
+  'gid_counter',
+  GREATEST(
+    100002000,
+    (SELECT last_value FROM gid_counter),
+    COALESCE((SELECT max(split_part(gid, '-', 1)::bigint) FROM game_events WHERE gid ~ '^[0-9]{1,18}-'), 0),
+    COALESCE((SELECT max(split_part(gid, '-', 1)::bigint) FROM game_snapshots WHERE gid ~ '^[0-9]{1,18}-'), 0)
+  )
+);
 
 -- Create initial 'create' events for each game
 INSERT INTO game_events (gid, uid, ts, event_type, event_payload)

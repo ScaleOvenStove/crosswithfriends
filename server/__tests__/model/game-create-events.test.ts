@@ -46,6 +46,10 @@ function createEvent(game: any, extra: any = {}) {
   };
 }
 
+// What addInitialGameEvent's one pre-write check returns when the puzzle
+// exists and the gid is free.
+const CAN_CREATE = {puzzle_exists: true, game_exists: false};
+
 beforeEach(() => {
   resetPoolMocks();
   mockGetPuzzle.mockReset();
@@ -75,7 +79,7 @@ function legacyBody(puzzle: any) {
 
 describe('addInitialGameEvent', () => {
   it('stores only pid, version and creator, not a copy of the puzzle', async () => {
-    pool.query.mockResolvedValueOnce({rows: [{'?column?': 1}]}).mockResolvedValueOnce({rows: []});
+    pool.query.mockResolvedValueOnce({rows: [CAN_CREATE]}).mockResolvedValueOnce({rows: []});
 
     await addInitialGameEvent('g1', 'p1', {userId: 'owner', dfacId: null});
 
@@ -87,16 +91,37 @@ describe('addInitialGameEvent', () => {
   });
 
   it('refuses an unknown puzzle without writing an event', async () => {
-    pool.query.mockResolvedValueOnce({rows: []});
+    pool.query.mockResolvedValueOnce({rows: [{puzzle_exists: false, game_exists: false}]});
 
     await expect(addInitialGameEvent('g1', 'nope')).rejects.toThrow('Puzzle not found: nope');
     expect(pool.query).toHaveBeenCalledTimes(1);
+  });
+
+  // A second create event under one gid is what broke the deployed suite:
+  // the testing seed rewound the gid counter onto ids earlier runs had used.
+  it('refuses a gid that already has a game without writing an event', async () => {
+    pool.query.mockResolvedValueOnce({rows: [{puzzle_exists: true, game_exists: true}]});
+
+    await expect(addInitialGameEvent('g1', 'p1')).rejects.toThrow('Game already exists: g1');
+    expect(pool.query).toHaveBeenCalledTimes(1);
+  });
+
+  it('looks for the game by gid in both its create event and its snapshot', async () => {
+    pool.query.mockResolvedValueOnce({rows: [CAN_CREATE]}).mockResolvedValueOnce({rows: []});
+
+    await addInitialGameEvent('g1', 'p1');
+
+    const [sql, params] = pool.query.mock.calls[0];
+    expect(sql).toMatch(/FROM game_events WHERE gid = \$1 AND event_type = 'create'/);
+    expect(sql).toMatch(/FROM game_snapshots WHERE gid = \$1/);
+    expect(sql).toMatch(/FROM puzzles WHERE pid = \$2/);
+    expect(params).toEqual(['g1', 'p1']);
   });
 });
 
 describe('getGameEvents: unsolved game with a slim create event', () => {
   async function writeThenRead(puzzle: any, later: any[] = []) {
-    pool.query.mockResolvedValueOnce({rows: [{'?column?': 1}]}).mockResolvedValueOnce({rows: []});
+    pool.query.mockResolvedValueOnce({rows: [CAN_CREATE]}).mockResolvedValueOnce({rows: []});
     await addInitialGameEvent('g1', 'p1', {userId: 'owner'});
     const stored = pool.query.mock.calls[1][1][4];
 
@@ -281,6 +306,107 @@ describe('getGameEvents: slim create events', () => {
     expect(create.params.game.users).toBeUndefined();
     expect(create.params.creator).toEqual({userId: 'owner'});
     expect(rest).toEqual([move]);
+  });
+});
+
+// One gid, two create events: the game was created on top of an older one.
+// The client takes every create event it is sent as the board (the last one
+// wins), so none may arrive without one.
+describe('getGameEvents: a gid with more than one create event', () => {
+  const otherPuzzle = {
+    ...plainPuzzle,
+    info: {title: 'Older'},
+    grid: [
+      ['W', 'X'],
+      ['Y', 'Z'],
+    ],
+  };
+  const slim = (pid: string, timestamp: number, creator?: any) => ({
+    user: '',
+    timestamp,
+    type: 'create',
+    params: {pid, version: 1, ...(creator ? {creator} : {})},
+  });
+  const puzzles: Record<string, any> = {p1: plainPuzzle, old: otherPuzzle};
+
+  beforeEach(() => {
+    mockGetSnapshot.mockResolvedValue(null);
+    mockGetPuzzle.mockImplementation(async (pid: string) => puzzles[pid] ?? null);
+  });
+
+  function stored(events: any[]) {
+    pool.query.mockResolvedValueOnce({rows: events.map((e) => ({event_payload: e}))});
+  }
+
+  it('rebuilds a slim create event that follows an older full one', async () => {
+    const older = {
+      user: '',
+      timestamp: 1,
+      type: 'create',
+      params: {pid: 'old', version: 1, game: legacyBody(otherPuzzle)},
+    };
+    const move = {type: 'updateCell', timestamp: 2, params: {cell: {r: 0, c: 0}, value: 'W'}};
+    stored([older, move, slim('p1', 3, {dfacId: 'me'})]);
+
+    const events = await getGameEvents('g1');
+
+    expect(events).toHaveLength(3);
+    expect(events[0]).toBe(older);
+    expect(events[1]).toBe(move);
+    expect(events[2].type).toBe('create');
+    expect(events[2].params.game).toEqual(legacyBody(plainPuzzle));
+    expect(events[2].params.pid).toBe('p1');
+    expect(events[2].params.creator).toEqual({dfacId: 'me'});
+    expect(events[2].timestamp).toBe(3);
+  });
+
+  it('rebuilds each of two slim create events from its own puzzle', async () => {
+    stored([slim('old', 1), slim('p1', 2)]);
+
+    const events = await getGameEvents('g1');
+
+    expect(events.map((e: any) => e.params.pid)).toEqual(['old', 'p1']);
+    expect(events[0].params.game).toEqual(legacyBody(otherPuzzle));
+    expect(events[1].params.game).toEqual(legacyBody(plainPuzzle));
+  });
+
+  it('starts a later create event fresh even when the gid has a snapshot', async () => {
+    // The snapshot is the older game's final state. A game created after it
+    // was never solved, and the client would replay nothing onto a solved board.
+    mockGetSnapshot.mockResolvedValue({
+      pid: 'old',
+      replayRetained: true,
+      snapshot: {grid: [[{value: 'W'}]], users: {}, clock: {totalTime: 9}, chat: {messages: []}},
+    });
+    stored([slim('old', 1), slim('p1', 2)]);
+
+    const events = await getGameEvents('g1');
+
+    expect(events[0].params.game.solved).toBe(true);
+    expect(events[1].params.game.solved).toBe(false);
+    expect(events[1].params.game).toEqual(legacyBody(plainPuzzle));
+  });
+
+  it('leaves out a later slim create event whose puzzle is gone', async () => {
+    const move = {type: 'updateCell', timestamp: 2, params: {cell: {r: 0, c: 0}, value: 'A'}};
+    stored([slim('p1', 1), move, slim('deleted', 3)]);
+
+    const events = await getGameEvents('g1');
+
+    expect(events).toHaveLength(2);
+    expect(events[0].params.game).toEqual(legacyBody(plainPuzzle));
+    expect(events[1]).toBe(move);
+  });
+
+  it('leaves later full create events as they are stored', async () => {
+    const first = createEvent(legacyBody(plainPuzzle));
+    const second = {...createEvent(legacyBody(otherPuzzle)), timestamp: 1700000000001};
+    stored([first, second]);
+
+    const events = await getGameEvents('g1');
+
+    expect(events).toEqual([first, second]);
+    expect(mockGetPuzzle).not.toHaveBeenCalled();
   });
 });
 

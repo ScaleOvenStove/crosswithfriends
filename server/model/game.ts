@@ -177,8 +177,34 @@ export async function getGameEvents(gid: string) {
     } else {
       await attachPuzzleImages(createEvent);
     }
+    return hydrateLaterCreateEvents(events, createIdx);
   }
   return events;
+}
+
+/**
+ * A game has one create event, but nothing in the schema enforces that, and a
+ * gid that was created twice has two. addInitialGameEvent refuses the second
+ * one now; rows written before it did remain, and the testing database has
+ * hundreds, because its seed used to rewind the gid counter onto ids that
+ * earlier runs had used.
+ *
+ * The client takes every create event it is sent as the board, so the last one
+ * wins there, and a slim one sent as stored has no board at all: the reducer
+ * throws on it and the page falls over to the error screen. So each later
+ * create event gets its board too. It starts fresh, as it was stored before
+ * create events went slim. One whose puzzle is gone is left out.
+ */
+async function hydrateLaterCreateEvents(events: any[], firstCreateIdx: number): Promise<any[]> {
+  const unloadable = new Set<number>();
+  for (let i = firstCreateIdx + 1; i < events.length; i += 1) {
+    const event = events[i];
+    if (event?.type !== 'create' || event.params?.game) continue;
+    const rebuilt = await hydrateSlimCreateEvent(event, null);
+    if (rebuilt) events[i] = rebuilt;
+    else unloadable.add(i);
+  }
+  return unloadable.size > 0 ? events.filter((_event, i) => !unloadable.has(i)) : events;
 }
 
 /**
@@ -287,10 +313,25 @@ export async function addGameEvent(gid: string, event: GameEvent) {
 export type GameCreator = {userId?: string | null; dfacId?: string | null};
 
 export async function addInitialGameEvent(gid: string, pid: string, creator?: GameCreator) {
-  // Fail fast on an unknown pid: a slim create event for a missing puzzle
-  // would make a game no one can load.
-  const {rows} = await pool.query('SELECT 1 FROM puzzles WHERE pid = $1', [pid]);
-  if (rows.length === 0) throw new Error(`Puzzle not found: ${pid}`);
+  // Two checks in one round trip, before anything is written.
+  //
+  // An unknown pid fails fast: a slim create event for a missing puzzle would
+  // make a game no one can load.
+  //
+  // So does a gid that already has a game (a create event, or the snapshot of
+  // a solved game whose events were archived). A second create event would
+  // put two games under one gid: the server takes the first as the game (its
+  // owner, its pid), while the client replays every event of both onto the
+  // board of the last. It would also let anyone who knows a gid replace that
+  // game's board by posting a new create for it.
+  const {rows} = await pool.query(
+    `SELECT EXISTS (SELECT 1 FROM puzzles WHERE pid = $2) AS puzzle_exists,
+            (EXISTS (SELECT 1 FROM game_events WHERE gid = $1 AND event_type = 'create')
+             OR EXISTS (SELECT 1 FROM game_snapshots WHERE gid = $1)) AS game_exists`,
+    [gid, pid]
+  );
+  if (!rows[0]?.puzzle_exists) throw new Error(`Puzzle not found: ${pid}`);
+  if (rows[0].game_exists) throw new Error(`Game already exists: ${gid}`);
 
   // Persist creator identity so we can check ownership later for kick/lock.
   // Only set keys that are actually present so the payload stays compact.
