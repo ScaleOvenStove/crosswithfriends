@@ -26,7 +26,9 @@
 -- Expected (from create_game_events.sql + alter_add_perf_indexes.sql / #567):
 --   game_events:      game_events_gid_ts_idx, game_events_uid_idx,
 --                     game_events_payload_id_idx, game_events_gid_event_type_idx,
---                     game_events_gid_verified_user_idx
+--                     game_events_gid_verified_user_idx,
+--                     game_events_uid_gid_ts_idx, game_events_payload_id_mismatch_idx
+--                     (alter_game_events_add_in_progress_indexes.sql)
 --   firebase_history: <primary key (dfac_id, gid)>, idx_firebase_history_gid
 --   game_dismissals:  <primary key (user_id, gid)>, game_dismissals_gid_user_idx
 --   game_snapshots:   index on gid
@@ -50,6 +52,8 @@ FROM (VALUES
   ('game_events_payload_id_idx'),
   ('game_events_gid_event_type_idx'),
   ('game_events_gid_verified_user_idx'),
+  ('game_events_uid_gid_ts_idx'),
+  ('game_events_payload_id_mismatch_idx'),
   ('idx_firebase_history_gid'),
   ('game_dismissals_gid_user_idx')
 ) AS t(idx);
