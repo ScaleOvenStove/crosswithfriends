@@ -246,26 +246,63 @@ export type InProgressGameItem = {
   percentComplete: number;
 };
 
-export async function getInProgressGames(userId: string): Promise<InProgressGameItem[]> {
-  return inProgressGamesCache.getOrFetch(userId, async () => {
-    // Look up the user's legacy dfac_id(s)
-    const idResult = await readPool.query('SELECT dfac_id FROM user_identity_map WHERE user_id = $1', [
-      userId,
-    ]);
-    const dfacIds = idResult.rows.map((r: {dfac_id: string}) => r.dfac_id);
+// ---- In-progress games query ----
+//
+// Two interchangeable ways to build `candidate_games` (one row per gid the
+// user took part in, with their latest activity), followed by a shared tail.
+// Both return the same rows; they differ only in how much they read.
 
-    if (dfacIds.length === 0) {
-      return [];
-    }
+/**
+ * Indexes the fast candidate query depends on
+ * (server/sql/alter_game_events_add_in_progress_indexes.sql). Without the
+ * first one, each step of the skip scan below degrades into a scan of the
+ * user's whole history — far worse than the legacy query — so the fast path
+ * is only taken once both are confirmed valid.
+ */
+const IN_PROGRESS_INDEXES = ['game_events_uid_gid_ts_idx', 'game_events_payload_id_mismatch_idx'];
+const IN_PROGRESS_INDEX_RECHECK_MS = 5 * 60_000;
 
-    // Find in-progress games:
-    // - UNION of uid-based and payload-based lookups (each uses its own index)
-    // - Include unsolved firebase_history entries (legacy games not in game_events)
-    // - Exclude solved games via NOT EXISTS on game_snapshots (PK lookup)
-    // - Exclude user-dismissed games via NOT EXISTS on game_dismissals
-    // - Join create event for pid, join puzzles for title and size
+let inProgressIndexesReady = false;
+let inProgressIndexesNextCheck = 0;
+
+/** Test hook: forget the cached result of the index probe. */
+export function resetInProgressIndexCheck(): void {
+  inProgressIndexesReady = false;
+  inProgressIndexesNextCheck = 0;
+}
+
+/**
+ * True once both indexes exist and are valid. A positive answer is cached for
+ * the life of the process; a negative one is re-probed every few minutes, so a
+ * server that started before the migration picks the indexes up on its own. A
+ * failed probe counts as "not ready": the legacy query is always correct.
+ */
+async function hasInProgressIndexes(): Promise<boolean> {
+  if (inProgressIndexesReady) return true;
+  if (Date.now() < inProgressIndexesNextCheck) return false;
+  inProgressIndexesNextCheck = Date.now() + IN_PROGRESS_INDEX_RECHECK_MS;
+  try {
     const result = await readPool.query(
-      `WITH candidate_games AS (
+      `SELECT count(*)::int AS ready
+       FROM pg_index i
+       JOIN pg_class c ON c.oid = i.indexrelid
+       JOIN pg_namespace n ON n.oid = c.relnamespace
+       WHERE n.nspname = 'public' AND c.relname = ANY($1) AND i.indisvalid AND i.indisready`,
+      [IN_PROGRESS_INDEXES]
+    );
+    inProgressIndexesReady = result.rows[0]?.ready === IN_PROGRESS_INDEXES.length;
+  } catch {
+    inProgressIndexesReady = false;
+  }
+  return inProgressIndexesReady;
+}
+
+/**
+ * Legacy candidates: reads every event the user ever wrote, twice (once by
+ * uid, once by params.id), to keep MAX(ts) per gid. Every keystroke is an
+ * event, so that is tens of thousands of heap rows for a regular player.
+ */
+const LEGACY_CANDIDATES_SQL = `WITH candidate_games AS (
          SELECT gid, MAX(ts) AS last_activity
          FROM (
            SELECT gid, ts FROM game_events WHERE uid = ANY($1)
@@ -281,7 +318,79 @@ export async function getInProgressGames(userId: string): Promise<InProgressGame
              )
          ) all_events
          GROUP BY gid
+       )`;
+
+/**
+ * Indexed candidates: the same set, read in O(games) instead of O(events).
+ *
+ * - uid_walk is a skip scan over game_events_uid_gid_ts_idx
+ *   (uid, gid, ts DESC NULLS LAST). For each dfac_id it reads the first index
+ *   entry — the lowest gid and, within it, the latest ts — then jumps straight
+ *   to the next gid. One index probe per game, and what it reads for each game
+ *   is exactly MAX(ts) of that user's events in it (NULLS LAST makes a NULL ts
+ *   lose to any real one, as MAX does). The one row it cannot reach is an
+ *   event with a NULL gid, which the app never writes (SocketManager rejects a
+ *   non-string gid) and which could never be listed anyway: it has no create
+ *   event, so the pid filter drops it. The legacy query still let it occupy
+ *   one of the 20 slots first.
+ * - The params.id branch only has to add rows the uid walk cannot see: those
+ *   whose uid differs from params.id. addGameEvent writes uid = params.id, so
+ *   that is only old rows written before uid was populated, and
+ *   game_events_payload_id_mismatch_idx (partial, on exactly this predicate)
+ *   holds just those. A row with uid = params.id matching $1 is already
+ *   covered by the walk, so the extra predicate does not change the result.
+ * - The firebase_history branch asked game_events, per legacy row, whether
+ *   the user has an event in that gid. ge_games is precisely the set of gids
+ *   where they do, so it anti-joins against that instead.
+ */
+const INDEXED_CANDIDATES_SQL = `WITH RECURSIVE uid_walk AS (
+         SELECT d.dfac_id, f.gid, f.ts
+         FROM unnest($1::text[]) AS d(dfac_id)
+         CROSS JOIN LATERAL (
+           SELECT gid, ts FROM game_events
+           WHERE uid = d.dfac_id
+           ORDER BY gid, ts DESC NULLS LAST
+           LIMIT 1
+         ) f
+         UNION ALL
+         SELECT w.dfac_id, n.gid, n.ts
+         FROM uid_walk w
+         CROSS JOIN LATERAL (
+           SELECT gid, ts FROM game_events
+           WHERE uid = w.dfac_id AND gid > w.gid
+           ORDER BY gid, ts DESC NULLS LAST
+           LIMIT 1
+         ) n
        ),
+       ge_games AS (
+         SELECT gid, MAX(ts) AS last_ts
+         FROM (
+           SELECT gid, ts FROM uid_walk
+           UNION ALL
+           SELECT gid, ts FROM game_events
+           WHERE (event_payload->'params'->>'id') = ANY($1)
+             AND uid IS DISTINCT FROM (event_payload->'params'->>'id')
+         ) user_events
+         GROUP BY gid
+       ),
+       candidate_games AS (
+         SELECT gid, MAX(ts) AS last_activity
+         FROM (
+           SELECT gid, last_ts AS ts FROM ge_games
+           UNION ALL
+           -- Legacy unsolved games from firebase_history not already in game_events
+           SELECT fh.gid, to_timestamp(fh.activity_time / 1000) AS ts
+           FROM firebase_history fh
+           WHERE fh.dfac_id = ANY($1) AND fh.solved = false
+             AND NOT EXISTS (SELECT 1 FROM ge_games g WHERE g.gid = fh.gid)
+         ) all_games
+         GROUP BY gid
+       )`;
+
+// - Exclude solved games via NOT EXISTS on game_snapshots (PK lookup)
+// - Exclude user-dismissed games via NOT EXISTS on game_dismissals
+// - Join create event for pid, join puzzles for title and size
+const IN_PROGRESS_TAIL_SQL = `,
        user_games AS (
          -- Filter AFTER collapsing to one row per gid. Both predicates depend
          -- only on gid, so a game either passes for all its events or none —
@@ -321,9 +430,22 @@ export async function getInProgressGames(userId: string): Promise<InProgressGame
        LEFT JOIN firebase_history fh ON fh.gid = ug.gid AND fh.dfac_id = ANY($1)
        LEFT JOIN puzzles p2 ON p2.pid = fh.pid::text
        WHERE COALESCE(ce.event_payload->'params'->>'pid', fh.pid::text) IS NOT NULL
-       ORDER BY ug.last_activity DESC`,
-      [dfacIds, userId]
-    );
+       ORDER BY ug.last_activity DESC`;
+
+export async function getInProgressGames(userId: string): Promise<InProgressGameItem[]> {
+  return inProgressGamesCache.getOrFetch(userId, async () => {
+    // Look up the user's legacy dfac_id(s)
+    const idResult = await readPool.query('SELECT dfac_id FROM user_identity_map WHERE user_id = $1', [
+      userId,
+    ]);
+    const dfacIds = idResult.rows.map((r: {dfac_id: string}) => r.dfac_id);
+
+    if (dfacIds.length === 0) {
+      return [];
+    }
+
+    const candidatesSql = (await hasInProgressIndexes()) ? INDEXED_CANDIDATES_SQL : LEGACY_CANDIDATES_SQL;
+    const result = await readPool.query(candidatesSql + IN_PROGRESS_TAIL_SQL, [dfacIds, userId]);
 
     return result.rows.map((r: any) => ({
       gid: r.gid,
