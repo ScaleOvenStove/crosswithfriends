@@ -51,8 +51,8 @@ CREATE INDEX IF NOT EXISTS game_events_gid_verified_user_idx
     ON public.game_events (gid, ((event_payload->>'verifiedUserId')))
     WHERE (event_payload->>'verifiedUserId') IS NOT NULL;
 
--- getInProgressGames(): one index probe per game instead of one heap row per
--- event. See alter_game_events_add_in_progress_indexes.sql for the reasoning
+-- getInProgressGames(): an index-only scan of the user's entries instead of
+-- one heap row per event. See alter_game_events_add_in_progress_indexes.sql for the reasoning
 -- and the online (CONCURRENTLY) build for an existing database.
 CREATE INDEX IF NOT EXISTS game_events_uid_gid_ts_idx
     ON public.game_events (uid, gid, ts DESC NULLS LAST);
