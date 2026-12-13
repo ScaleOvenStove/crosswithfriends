@@ -9,10 +9,11 @@
 -- call in production.
 --
 -- 1) game_events_uid_gid_ts_idx (uid, gid, ts DESC NULLS LAST)
---    Within one uid, entries are grouped by gid with the latest ts first. The
---    query reads the first entry of each gid and skips to the next gid: one
---    index probe per game instead of one heap row per event. DESC NULLS LAST
---    makes that first entry equal MAX(ts), NULLs included.
+--    Holds everything the uid lookup needs (gid and ts), grouped by gid
+--    within a uid, so MAX(ts) per gid is an index-only scan of the user's
+--    entries instead of one scattered heap row per event. The query does not
+--    depend on the ts direction; it is DESC NULLS LAST because that is how the
+--    index was first created, and the first entry of each gid is then MAX(ts).
 --
 -- 2) game_events_payload_id_mismatch_idx, partial
 --    The params.id lookup only matters for rows whose uid is not the same
@@ -35,8 +36,10 @@
 -- Order on an existing database:
 --   1) run this file (old code is unaffected by the new indexes)
 --   2) check the verification query at the end shows both as valid
---   3) deploy the code. It probes for these indexes and keeps using the old
---      query until both are valid, so deploying first is safe, just not fast.
+--   3) deploy the code. Without these indexes the query reads the heap
+--      through game_events_uid_idx and game_events_payload_id_idx, about 1.4x
+--      the old query's time, so run this file first where you can; the other
+--      order is slower, not broken.
 --
 -- Follow-up, not done here: game_events_uid_idx (uid) is now a prefix of
 -- index 1 and can be dropped once this has been live for a while.
