@@ -24,6 +24,12 @@ CREATE UNIQUE INDEX IF NOT EXISTS puzzle_solves_anon_game_idx
 CREATE INDEX IF NOT EXISTS puzzle_solves_user_id_idx
   ON puzzle_solves (user_id) WHERE user_id IS NOT NULL;
 
+-- Per-puzzle solve stats (refreshPuzzleSolveStats): the indexes above that
+-- start with pid are partial, so a pid-only filter can't use them.
+-- See alter_puzzle_solves_add_pid_index.sql.
+CREATE INDEX IF NOT EXISTS puzzle_solves_pid_gid_time_idx
+  ON puzzle_solves (pid, gid) INCLUDE (time_taken_to_solve);
+
 -- Fast lookups by gid for solve checks, co-solver queries, and replay data
 CREATE INDEX IF NOT EXISTS puzzle_solves_gid_idx
   ON puzzle_solves (gid);
