@@ -166,11 +166,12 @@ describe('listPuzzles', () => {
     expect(params[userIdParamPos - 1]).toBe(userId);
   });
 
-  it('orders by pid_numeric DESC by default', async () => {
+  it('orders by pid_numeric DESC NULLS LAST by default, matching puzzle_pid_numeric_desc', async () => {
     pool.query.mockResolvedValue({rows: []});
     await listPuzzles(defaultFilter, 50, 0);
     const sql = pool.query.mock.calls[0][0] as string;
-    expect(sql).toContain('ORDER BY pid_numeric DESC');
+    // Plain "DESC" is NULLS FIRST, which the index can't serve: seq scan + sort.
+    expect(sql).toContain('ORDER BY pid_numeric DESC NULLS LAST');
     expect(sql).not.toContain('rating_weighted');
   });
 
