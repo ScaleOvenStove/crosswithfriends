@@ -241,7 +241,12 @@ export async function listPuzzles(
     } else if (filter.sortBy === 'solves_asc') {
       orderByClause = `ORDER BY times_solved ASC NULLS LAST, pid_numeric DESC`;
     } else {
-      orderByClause = `ORDER BY pid_numeric DESC`;
+      // NULLS LAST must match puzzle_pid_numeric_desc (pid_numeric DESC NULLS
+      // LAST). Plain DESC means NULLS FIRST, which that index can't produce,
+      // so the default page fell back to a seq scan + sort of every public
+      // puzzle (20 ms) instead of reading the first rows of the index
+      // (0.2 ms). No puzzle has a NULL pid_numeric, so results are unchanged.
+      orderByClause = `ORDER BY pid_numeric DESC NULLS LAST`;
     }
 
     // Rating and solve-time aggregates are denormalized onto puzzles
