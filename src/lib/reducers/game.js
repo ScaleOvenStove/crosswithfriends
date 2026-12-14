@@ -6,7 +6,14 @@ import {MAIN_BLUE_3} from '../colors';
 function getScopeGrid(grid, scope) {
   const scopeGrid = grid.map((row) => row.map(() => false));
   scope.forEach(({r, c}) => {
-    if (r >= 0 && r < grid.length && c >= 0 && c < grid[r].length) {
+    if (
+      Number.isInteger(r) &&
+      Number.isInteger(c) &&
+      r >= 0 &&
+      r < grid.length &&
+      c >= 0 &&
+      c < grid[r].length
+    ) {
       scopeGrid[r][c] = true;
     }
   });
@@ -185,7 +192,9 @@ const reducers = {
     // a captureMessage here drowned the Issues dashboard. Emit a structured
     // log instead (Sentry Logs, not an Issue) so the rate / grid context stays
     // queryable without the noise.
-    if (!grid || !grid[r] || !grid[r][c]) {
+    // Integer check first: r = '__proto__' makes grid[r] Array.prototype, which
+    // passes the truthiness test and corrupts the copied grid below.
+    if (!Number.isInteger(r) || !Number.isInteger(c) || !grid || !grid[r] || !grid[r][c]) {
       Sentry.logger.warn('updateCell out of bounds', {
         r,
         c,

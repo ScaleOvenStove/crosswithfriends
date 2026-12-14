@@ -116,6 +116,21 @@ describe('reduce — updateCell', () => {
     expect(result.grid).toBe(game.grid);
   });
 
+  it.each([
+    {r: '__proto__', c: 'map'},
+    {r: 'constructor', c: 'prototype'},
+    {r: 0.5, c: 0},
+    {r: '0', c: '0'},
+  ])('returns game unchanged for non-integer coordinates %o', (cell) => {
+    const game = makeGame();
+    const result = reduce(game, {
+      type: 'updateCell',
+      timestamp: 2000,
+      params: {cell, value: 'X', id: 'user1'},
+    });
+    expect(result.grid).toBe(game.grid);
+  });
+
   it('does not throw when grid is undefined', () => {
     // Defends against a reducer call landing on a malformed game state — e.g.
     // an updateCell arriving before the create event has hydrated.
