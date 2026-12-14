@@ -72,6 +72,16 @@ async function loadSlimCreateBoards(rows: any[]): Promise<Map<string, Board>> {
   return boards;
 }
 
+// Event coordinates come straight from stored client payloads. Without this
+// check, {r: '__proto__', c: 'map'} resolves grid[r] to Array.prototype and the
+// write below replaces Array.prototype.map for the whole server process.
+function cellAt(grid: CellState[][], r: unknown, c: unknown): CellState | null {
+  if (!Number.isInteger(r) || !Number.isInteger(c)) return null;
+  const row = grid[r as number];
+  if (!Array.isArray(row) || (c as number) < 0 || (c as number) >= row.length) return null;
+  return row[c as number] || null;
+}
+
 function computeSingleGameProgress(events: any[], boards: Map<string, Board> = new Map()): number {
   let grid: CellState[][] | null = null;
   let solution: string[][] | null = null;
@@ -93,22 +103,22 @@ function computeSingleGameProgress(events: any[], boards: Map<string, Board> = n
       }
     } else if (type === 'updateCell' && grid) {
       const {cell, value} = payload.params || {};
-      const gridCell = cell && grid[cell.r]?.[cell.c];
+      const gridCell = cell && cellAt(grid, cell.r, cell.c);
       if (gridCell && !gridCell.black) {
         grid[cell.r][cell.c] = {...gridCell, value: value || ''};
       }
     } else if (type === 'reveal' && grid && solution) {
-      const scope: {r: number; c: number}[] = payload.params?.scope || [];
-      for (const {r, c} of scope) {
-        const gridCell = grid[r]?.[c];
+      const scope = Array.isArray(payload.params?.scope) ? payload.params.scope : [];
+      for (const {r, c} of scope.map((pos: any) => pos ?? {})) {
+        const gridCell = cellAt(grid, r, c);
         if (gridCell && solution[r]?.[c]) {
           grid[r][c] = {...gridCell, value: solution[r][c]};
         }
       }
     } else if (type === 'reset' && grid) {
-      const scope: {r: number; c: number}[] = payload.params?.scope || [];
-      for (const {r, c} of scope) {
-        const gridCell = grid[r]?.[c];
+      const scope = Array.isArray(payload.params?.scope) ? payload.params.scope : [];
+      for (const {r, c} of scope.map((pos: any) => pos ?? {})) {
+        const gridCell = cellAt(grid, r, c);
         if (gridCell) {
           grid[r][c] = {...gridCell, value: ''};
         }
