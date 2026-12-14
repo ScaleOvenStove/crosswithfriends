@@ -2,6 +2,13 @@ import {readPool} from './pool';
 import {getDfacIdsForUser} from './user';
 import {TTLCache} from './ttl_cache';
 
+// The players of a solved game, as a jsonb array of dfac_ids: the keys of the
+// snapshot's users map. The archive job deletes every non-create event of a
+// solved game, and the create event carries no player id, so after the nightly
+// run this is the only record of who played. Must match the expression of
+// game_snapshots_players_idx exactly, or the planner can't use the index.
+export const SNAPSHOT_PLAYERS_SQL = `jsonb_path_query_array(gs.snapshot->'users', 'strict $.keyvalue().key')`;
+
 export type PuzzleStatusMap = {[pid: string]: 'solved' | 'started'};
 
 export type UserGameItem = {
@@ -54,9 +61,10 @@ export function invalidateAuthPuzzleStatusCache(userId: string): void {
  * Get puzzle statuses (solved/started) for a guest user by dfac_id.
  * Returns a map of pid -> 'solved' | 'started'.
  *
- * Combines two data sources:
+ * Combines three data sources:
  *  1. game_events (v2 games tracked in PG)
- *  2. firebase_history (legacy games migrated from Firebase)
+ *  2. game_snapshots players (solved games the archive job has stripped)
+ *  3. firebase_history (legacy games migrated from Firebase)
  */
 export async function getGuestPuzzleStatuses(dfacId: string): Promise<PuzzleStatusMap> {
   return guestPuzzleStatusCache.getOrFetch(dfacId, async () => {
@@ -80,6 +88,13 @@ export async function getGuestPuzzleStatuses(dfacId: string): Promise<PuzzleStat
          ) ce ON true
          LEFT JOIN game_snapshots gs ON gs.gid = ug.gid
          WHERE COALESCE(ce.pid, gs.pid) IS NOT NULL
+
+         UNION ALL
+
+         -- Solved games whose events the archive job has already deleted.
+         SELECT gs.pid, true AS solved
+         FROM game_snapshots gs
+         WHERE ${SNAPSHOT_PLAYERS_SQL} ? $1
 
          UNION ALL
 
@@ -138,6 +153,14 @@ export async function getAuthenticatedPuzzleStatuses(userId: string): Promise<Pu
              gs.gid IS NOT NULL
              OR NOT EXISTS (SELECT 1 FROM game_dismissals gd WHERE gd.gid = ug.gid AND gd.user_id = $2)
            )
+
+         UNION ALL
+
+         -- Solved games whose events the archive job has already deleted.
+         -- Solved counts even when dismissed, as in the branch above.
+         SELECT gs.pid, true AS solved
+         FROM game_snapshots gs
+         WHERE ${SNAPSHOT_PLAYERS_SQL} ?| $1
 
          UNION ALL
 
@@ -222,6 +245,12 @@ export async function getUserGamesForPuzzle(
            SELECT gid, ts FROM game_events WHERE uid = ANY($1)
            UNION ALL
            SELECT gid, ts FROM game_events WHERE (event_payload->'params'->>'id') = ANY($1)
+           -- Archived solved games, for guests too: puzzle_solves below only
+           -- knows signed-in solvers. gs.pid narrows this to one puzzle's
+           -- snapshots before the players check.
+           UNION ALL
+           SELECT gs.gid, gs.created_at AS ts FROM game_snapshots gs
+           WHERE gs.pid = $2 AND ${SNAPSHOT_PLAYERS_SQL} ?| $1
            ${
              options.userId
                ? 'UNION ALL SELECT gid, solved_time AS ts FROM puzzle_solves WHERE user_id = $3 AND pid = $2'

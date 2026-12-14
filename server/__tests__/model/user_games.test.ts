@@ -2,10 +2,15 @@ import {pool, resetPoolMocks} from '../../__mocks__/pool';
 
 jest.mock('../../model/pool', () => require('../../__mocks__/pool'));
 
+import {readFileSync} from 'fs';
+import path from 'path';
+
 import {
   getUserGamesForPuzzle,
   getAuthenticatedPuzzleStatuses,
+  getGuestPuzzleStatuses,
   clearUserGamesCache,
+  SNAPSHOT_PLAYERS_SQL,
 } from '../../model/user_games';
 
 describe('getUserGamesForPuzzle', () => {
@@ -148,11 +153,19 @@ describe('getUserGamesForPuzzle', () => {
 
     await getUserGamesForPuzzle('456', {dfacId: 'guest-dfac-123'});
 
-    // Guests have no user_id, so the puzzle_solves UNION branch is omitted.
-    // (A guest equivalent would need a different identity bridge — see
-    // server/model/user_games.ts comment.)
+    // Guests have no user_id, so the puzzle_solves UNION branch is omitted;
+    // the snapshot's players stand in for it (next test).
     const mainQuery = pool.query.mock.calls[0][0] as string;
     expect(mainQuery).not.toContain('FROM puzzle_solves');
+  });
+
+  it("finds archived solved games through the snapshot's players, for guests too", async () => {
+    pool.query.mockResolvedValueOnce({rows: []});
+
+    await getUserGamesForPuzzle('456', {dfacId: 'guest-dfac-123'});
+
+    const mainQuery = pool.query.mock.calls[0][0] as string;
+    expect(mainQuery).toContain(`WHERE gs.pid = $2 AND ${SNAPSHOT_PLAYERS_SQL} ?| $1`);
   });
 
   it('handles null last_activity', async () => {
@@ -237,4 +250,40 @@ describe('getAuthenticatedPuzzleStatuses', () => {
     expect(pool.query).toHaveBeenCalledTimes(2); // only the original 2 calls
     expect(result['p1']).toBe('solved');
   });
+});
+
+// The archive job deletes a solved game's events, and its create event carries
+// no player id, so these queries must also match the snapshot's players or the
+// "Complete" badge disappears the day after the solve.
+describe('status queries after the archive job', () => {
+  beforeEach(() => {
+    resetPoolMocks();
+    clearUserGamesCache();
+  });
+
+  it("guest statuses include solved games found through the snapshot's players", async () => {
+    pool.query.mockResolvedValueOnce({rows: [{pid: 'p1', status: 'solved'}]});
+
+    expect(await getGuestPuzzleStatuses('guest-1')).toEqual({p1: 'solved'});
+    const [sql, params] = pool.query.mock.calls[0];
+    expect(sql).toContain(`WHERE ${SNAPSHOT_PLAYERS_SQL} ? $1`);
+    expect(params).toEqual(['guest-1']);
+  });
+
+  it("authenticated statuses include solved games found through the snapshot's players", async () => {
+    pool.query.mockResolvedValueOnce({rows: [{dfac_id: 'dfac-abc'}]});
+    pool.query.mockResolvedValueOnce({rows: []});
+
+    await getAuthenticatedPuzzleStatuses('user-123');
+    expect(pool.query.mock.calls[1][0]).toContain(`WHERE ${SNAPSHOT_PLAYERS_SQL} ?| $1`);
+  });
+
+  // The planner uses an expression index only for an identical expression.
+  it.each(['create_game_snapshots.sql', 'alter_game_snapshots_add_players_index.sql'])(
+    '%s indexes the same expression the queries use',
+    (file) => {
+      const ddl = readFileSync(path.join(__dirname, '../../sql', file), 'utf8');
+      expect(ddl).toContain(`USING gin (${SNAPSHOT_PLAYERS_SQL.replace('gs.snapshot', 'snapshot')})`);
+    }
+  );
 });
