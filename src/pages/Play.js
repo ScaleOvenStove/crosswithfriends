@@ -43,7 +43,7 @@ class Play extends Component {
       abandonGid: null,
       error: null,
     };
-    this._handleNewGame = this.create.bind(this);
+    this._handleNewGame = () => this.create();
     this._handleNewFencingGame = this.createFencing.bind(this);
     this._handleAbandonClick = this.handleAbandonClick.bind(this);
     this._handleAbandonConfirm = this.confirmAbandon.bind(this);
@@ -142,8 +142,12 @@ class Play extends Component {
     if (!games) return; // not loaded yet
     const shouldAutocreate =
       !this.state.creating && !this.state.error && (games.length === 0 || this.is_new || this.is_fencing);
+    // Autocreate and autojoin replace this history entry rather than pushing:
+    // /beta/play/:pid is only a redirect step here, and leaving it in history
+    // meant Back from the new game landed on it again and created another
+    // blank game (or, with ?new=1, always did).
     if (shouldAutocreate) {
-      this.create();
+      this.create({replace: true});
       return;
     }
     const shouldAutojoin = games && games.length === 1 && !this.state.creating;
@@ -159,18 +163,18 @@ class Play extends Component {
         href = `/beta/game/${gid}`;
       }
 
-      this.props.navigate(href);
+      this.props.navigate(href, {replace: true});
     }
   }
 
-  create() {
+  create({replace = false} = {}) {
     this.setState({creating: true, error: null});
     const accessToken = this.context?.accessToken ?? null;
     actions
       .getNextGid(async (gid) => {
         try {
           await createGame({gid, pid: this.pid, dfac_id: getLocalId()}, accessToken);
-          this.props.navigate(this.is_fencing ? `/fencing/${gid}` : `/beta/game/${gid}`);
+          this.props.navigate(this.is_fencing ? `/fencing/${gid}` : `/beta/game/${gid}`, {replace});
         } catch (e) {
           console.error('Failed to create game:', e);
           // createGame already reports to Sentry for unexpected errors.
