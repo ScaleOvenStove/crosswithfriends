@@ -61,4 +61,32 @@ describe('computeGamesProgress', () => {
 
     expect((await computeGamesProgress(['g1'])).get('g1')).toBe(0);
   });
+
+  it('ignores coordinates that are not in-range integer indices', async () => {
+    const grid = makeGrid(solution, {}).toArray();
+    const mapBefore = Array.prototype.map;
+    const bad = [
+      {r: '__proto__', c: 'map'},
+      {r: 'constructor', c: 'prototype'},
+      {r: 0, c: '__proto__'},
+      {r: -1, c: 0},
+      {r: 0.5, c: 0},
+      {r: 0, c: 5},
+      {r: '0', c: '0'},
+    ];
+    pool.query.mockResolvedValueOnce({
+      rows: [
+        row('g1', 'create', {pid: 'p1', game: {grid, solution}}),
+        ...bad.map(({r, c}) => row('g1', 'updateCell', {cell: {r, c}, value: 'X'})),
+        row('g1', 'reveal', {scope: [...bad, null]}),
+        row('g1', 'reset', {scope: [...bad, null]}),
+        row('g1', 'reveal', {scope: 'not-an-array'}),
+      ],
+    });
+
+    expect((await computeGamesProgress(['g1'])).get('g1')).toBe(0);
+    expect(Array.prototype.map).toBe(mapBefore);
+    expect(Object.prototype.hasOwnProperty.call(Array.prototype, 'value')).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(Object.prototype, 'value')).toBe(false);
+  });
 });
