@@ -15,6 +15,11 @@ CREATE TABLE IF NOT EXISTS game_snapshots
 CREATE INDEX IF NOT EXISTS game_snapshots_pid_idx
     ON game_snapshots (pid);
 
+-- Players of each solved game, for the puzzle status queries once the archive
+-- job has deleted the game's events. See alter_game_snapshots_add_players_index.sql.
+CREATE INDEX IF NOT EXISTS game_snapshots_players_idx
+    ON game_snapshots USING gin (jsonb_path_query_array(snapshot->'users', 'strict $.keyvalue().key'));
+
 ALTER TABLE public.game_snapshots
     OWNER to dfacadmin;
 
