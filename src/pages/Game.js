@@ -27,7 +27,7 @@ import nameGenerator from '../lib/nameGenerator';
 
 import withRouter from '../lib/withRouter';
 
-class Game extends Component {
+export class Game extends Component {
   static contextType = AuthContext;
 
   constructor(props) {
@@ -382,12 +382,12 @@ class Game extends Component {
   get userColor() {
     const preferredColor = localStorage.getItem(this.userColorKey);
     const otherColors = Object.entries(this.game.users)
-      .filter(([uid]) => uid !== this.props.id)
+      .filter(([uid]) => uid !== this.userId)
       .map(([, user]) => user?.color)
       .filter(Boolean);
 
     const color = resolvePlayerColor({
-      ownColor: this.game.users[this.props.id]?.color,
+      ownColor: this.game.users[this.userId]?.color,
       preferredColor,
       otherColors,
     });
