@@ -26,12 +26,13 @@ function createMockIo() {
   // the rejection path can clear the set or use a different gid.
   const rooms = new Set<string>(['game-g1']);
   const mockSocket = {
-    handshake: {auth: {}},
+    handshake: {auth: {} as Record<string, string>},
     data: {} as any,
     rooms,
     join: jest.fn((room: string) => rooms.add(room)),
     leave: jest.fn((room: string) => rooms.delete(room)),
     use: jest.fn(),
+    emit: jest.fn(),
     on: jest.fn((event: string, handler: AnyFn) => {
       socketHandlers[event] = handler;
     }),
@@ -105,6 +106,24 @@ describe('SocketManager', () => {
       });
 
       expect(pool.query).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('identity event', () => {
+    it('tells the client the account its token was accepted as', () => {
+      (verifyAccessToken as jest.Mock).mockReturnValue({userId: 'u1'});
+      const {io, mockSocket} = createMockIo();
+      mockSocket.handshake.auth = {token: 'good'};
+      new SocketManager(io).listen();
+      expect(mockSocket.emit).toHaveBeenCalledWith('identity', {userId: 'u1'});
+    });
+
+    it('reports a guest when the token is rejected (expired, forged)', () => {
+      (verifyAccessToken as jest.Mock).mockReturnValue(null);
+      const {io, mockSocket} = createMockIo();
+      mockSocket.handshake.auth = {token: 'expired'};
+      new SocketManager(io).listen();
+      expect(mockSocket.emit).toHaveBeenCalledWith('identity', {userId: null});
     });
   });
 

@@ -4,8 +4,11 @@ import getLocalId from '../localAuth';
 
 let websocketPromise: Promise<Socket> | undefined;
 let currentAuthToken: string | null = null;
-// The account the live connection's handshake carried (null for a guest).
-let handshakeUserId: string | null = null;
+// The account the server accepted the live connection as, from its
+// 'identity' event: null for a guest, undefined until the server has said
+// (just connected, or a server too old to send it). While unknown, any token
+// change reconnects, which is always safe.
+let handshakeUserId: string | null | undefined;
 
 // The first connection waits for AuthProvider's session restore, so a
 // signed-in user's socket opens with their token instead of opening as a
@@ -21,31 +24,16 @@ export function markSocketAuthReady() {
   resolveAuthReady();
 }
 
-function tokenPayload(token: string | null): {userId?: unknown; exp?: unknown} | null {
+/** The account a token belongs to, or null for a guest or an unreadable token. */
+export function tokenUserId(token: string | null): string | null {
   if (!token) return null;
   try {
     const payload = token.split('.')[1];
-    return JSON.parse(atob(payload.replace(/-/g, '+').replace(/_/g, '/')));
+    const userId = JSON.parse(atob(payload.replace(/-/g, '+').replace(/_/g, '/')))?.userId;
+    return typeof userId === 'string' ? userId : null;
   } catch {
     return null;
   }
-}
-
-/** The account a token belongs to, or null for a guest or an unreadable token. */
-export function tokenUserId(token: string | null): string | null {
-  const userId = tokenPayload(token)?.userId;
-  return typeof userId === 'string' ? userId : null;
-}
-
-/**
- * The account the server will accept a handshake as: the token's user if it
- * has not expired, else null (verifyAccessToken rejects an expired token and
- * the connection comes up as a guest).
- */
-export function acceptedUserId(token: string | null): string | null {
-  const exp = tokenPayload(token)?.exp;
-  if (typeof exp === 'number' && exp * 1000 <= Date.now()) return null;
-  return tokenUserId(token);
 }
 
 function buildAuth(): Record<string, string> {
@@ -74,9 +62,8 @@ export function setSocketAuthToken(token: string | null) {
       // full resync of the game each time. The same Socket instance is reused
       // so GameModel's listeners stay attached and its reconnect handler
       // re-issues join_game.
-      const userId = tokenUserId(currentAuthToken);
-      if (userId === handshakeUserId) return;
-      handshakeUserId = userId;
+      if (handshakeUserId !== undefined && tokenUserId(currentAuthToken) === handshakeUserId) return;
+      handshakeUserId = undefined;
       if (socket.connected) socket.disconnect();
       socket.connect();
     })
@@ -90,7 +77,7 @@ export function setSocketAuthToken(token: string | null) {
 // never rejoin/sync until a full page reload.
 export function resetSocket() {
   websocketPromise = undefined;
-  handshakeUserId = null;
+  handshakeUserId = undefined;
   (window as any).socket = undefined;
   (window as any).connectionStatus = undefined;
 }
@@ -118,12 +105,15 @@ export const getSocket = () => {
       const auth = buildAuth();
       if (Object.keys(auth).length > 0) socketOptions.auth = auth;
       const socket = io(SOCKET_HOST, socketOptions);
-      // Record the identity every handshake actually carried, reconnects
-      // included: a tab resumed after its token expired reconnects as a guest,
-      // and the refresh that follows must then bounce even though the account
-      // is unchanged.
+      // Track the identity the server accepted on every handshake, reconnects
+      // included. A tab resumed after its token expired reconnects as a guest,
+      // so the same-account refresh that follows must still reconnect; and the
+      // client's clock can't decide expiry, since the server judges it.
       socket.on('connect', () => {
-        handshakeUserId = acceptedUserId((socket.auth as Record<string, string> | undefined)?.token ?? null);
+        handshakeUserId = undefined;
+      });
+      socket.on('identity', (data: {userId?: unknown} | undefined) => {
+        handshakeUserId = typeof data?.userId === 'string' ? data.userId : null;
       });
 
       (window as any).socket = socket;
