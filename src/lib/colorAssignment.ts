@@ -77,3 +77,41 @@ export function pickDistinctColor(existingColors: string[]): string {
 
   return bestColor;
 }
+
+function normalizeColor(color: string): string {
+  return color.replace(/\s+/g, '').toLowerCase();
+}
+
+/**
+ * Decide which color a player uses in one game.
+ *
+ * - A color the player already has in this game wins, so it stays stable
+ *   across reloads and re-renders.
+ * - Otherwise their preferred color (the one remembered from earlier games)
+ *   is used, unless another player in this game already has it.
+ * - Otherwise the palette color most distinct from everyone else's.
+ *
+ * The preference is remembered across every game, so without the second
+ * check returning players who happened to land on the same color earlier
+ * would all bring it into a new game together.
+ */
+export function resolvePlayerColor({
+  ownColor,
+  preferredColor,
+  otherColors,
+}: {
+  ownColor?: string | null;
+  preferredColor?: string | null;
+  otherColors: string[];
+}): string {
+  if (ownColor) return ownColor;
+
+  if (preferredColor) {
+    const preferred = normalizeColor(preferredColor);
+    if (!otherColors.some((c) => normalizeColor(c) === preferred)) {
+      return preferredColor;
+    }
+  }
+
+  return pickDistinctColor(otherColors);
+}

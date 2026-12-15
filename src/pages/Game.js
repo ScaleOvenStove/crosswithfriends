@@ -14,7 +14,7 @@ import GameComponent from '../components/Game';
 import MobilePanel from '../components/common/MobilePanel';
 import Chat from '../components/Chat';
 import {isMobile} from '../lib/jsUtils';
-import {pickDistinctColor} from '../lib/colorAssignment';
+import {resolvePlayerColor} from '../lib/colorAssignment';
 import {unaccountedClockTime} from '../lib/timing';
 import getLocalId from '../localAuth';
 
@@ -380,20 +380,23 @@ class Game extends Component {
   }
 
   get userColor() {
-    const existingColor = this.game.users[this.props.id]?.color || localStorage.getItem(this.userColorKey);
-
-    if (existingColor) {
-      localStorage.setItem(this.userColorKey, existingColor);
-      return existingColor;
-    }
-
+    const preferredColor = localStorage.getItem(this.userColorKey);
     const otherColors = Object.entries(this.game.users)
       .filter(([uid]) => uid !== this.props.id)
       .map(([, user]) => user?.color)
       .filter(Boolean);
 
-    const color = pickDistinctColor(otherColors);
-    localStorage.setItem(this.userColorKey, color);
+    const color = resolvePlayerColor({
+      ownColor: this.game.users[this.props.id]?.color,
+      preferredColor,
+      otherColors,
+    });
+    // Remember a color for later games only when there is none yet. A color
+    // picked here to avoid a clash in this game must not replace the one the
+    // player chose; picking from the palette updates it (handleUpdateColor).
+    if (!preferredColor) {
+      localStorage.setItem(this.userColorKey, color);
+    }
     return color;
   }
 
