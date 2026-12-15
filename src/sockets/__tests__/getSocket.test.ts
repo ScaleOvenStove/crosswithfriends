@@ -10,25 +10,35 @@ type FakeSocket = {
   connect: ReturnType<typeof vi.fn>;
   disconnect: ReturnType<typeof vi.fn>;
   once: (event: string, cb: () => void) => void;
-  on: () => void;
+  on: (event: string, cb: () => void) => void;
+  emit: (event: string) => void;
   io: {on: () => void; engine: {on: () => void}};
 };
 
 function makeSocket(): FakeSocket {
-  return {
+  const handlers: Record<string, (() => void)[]> = {};
+  const sock: FakeSocket = {
     auth: {},
     connected: true,
     connect: vi.fn(),
     disconnect: vi.fn(),
-    once: (_event, cb) => cb(),
-    on: () => {},
+    // The initial 'connect' fires for both the on() listener and once().
+    once: (event, cb) => {
+      sock.emit(event);
+      cb();
+    },
+    on: (event, cb) => {
+      (handlers[event] ||= []).push(cb);
+    },
+    emit: (event) => (handlers[event] || []).forEach((cb) => cb()),
     io: {on: () => {}, engine: {on: () => {}}},
   };
+  return sock;
 }
 
-function jwt(userId: string, n = 0) {
+function jwt(userId: string, n = 0, exp?: number) {
   const b64 = (o: object) => btoa(JSON.stringify(o)).replace(/=+$/, '');
-  return `${b64({alg: 'HS256'})}.${b64({userId, n})}.sig`;
+  return `${b64({alg: 'HS256'})}.${b64({userId, n, exp})}.sig`;
 }
 
 // getSocket.ts keeps module state (the cached socket, the auth gate), so each
@@ -106,6 +116,27 @@ describe('getSocket auth', () => {
     expect(socket.connect).toHaveBeenCalledTimes(1);
     expect(socket.auth.token).toBe(after ?? undefined);
   });
+});
+
+// A suspended tab can resume after its token expired: the socket reconnects
+// on its own with that token, the server rejects it and accepts a guest, and
+// the refresh that follows is for the same account. It must still bounce.
+it('reauthenticates when a refresh follows a reconnect that presented an expired token', async () => {
+  const mod = await load();
+  const expired = jwt('u1', 1, Math.floor(Date.now() / 1000) + 60);
+  mod.setSocketAuthToken(expired);
+  mod.markSocketAuthReady();
+  await mod.getSocket();
+  expect(socket.disconnect).not.toHaveBeenCalled();
+
+  vi.setSystemTime(Date.now() + 120_000); // the token has expired
+  socket.emit('connect'); // natural reconnect with it
+
+  mod.setSocketAuthToken(jwt('u1', 2, Math.floor(Date.now() / 1000) + 900));
+  await vi.runAllTimersAsync();
+
+  expect(socket.disconnect).toHaveBeenCalledTimes(1);
+  expect(socket.connect).toHaveBeenCalledTimes(1);
 });
 
 describe('tokenUserId', () => {

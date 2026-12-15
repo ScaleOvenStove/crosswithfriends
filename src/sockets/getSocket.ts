@@ -21,17 +21,31 @@ export function markSocketAuthReady() {
   resolveAuthReady();
 }
 
-/** The account a token belongs to, or null for a guest or an unreadable token. */
-export function tokenUserId(token: string | null): string | null {
+function tokenPayload(token: string | null): {userId?: unknown; exp?: unknown} | null {
   if (!token) return null;
   try {
     const payload = token.split('.')[1];
-    const json = atob(payload.replace(/-/g, '+').replace(/_/g, '/'));
-    const userId = JSON.parse(json)?.userId;
-    return typeof userId === 'string' ? userId : null;
+    return JSON.parse(atob(payload.replace(/-/g, '+').replace(/_/g, '/')));
   } catch {
     return null;
   }
+}
+
+/** The account a token belongs to, or null for a guest or an unreadable token. */
+export function tokenUserId(token: string | null): string | null {
+  const userId = tokenPayload(token)?.userId;
+  return typeof userId === 'string' ? userId : null;
+}
+
+/**
+ * The account the server will accept a handshake as: the token's user if it
+ * has not expired, else null (verifyAccessToken rejects an expired token and
+ * the connection comes up as a guest).
+ */
+export function acceptedUserId(token: string | null): string | null {
+  const exp = tokenPayload(token)?.exp;
+  if (typeof exp === 'number' && exp * 1000 <= Date.now()) return null;
+  return tokenUserId(token);
 }
 
 function buildAuth(): Record<string, string> {
@@ -103,8 +117,14 @@ export const getSocket = () => {
       // both this and the JWT-derived userId for ban/lock checks.
       const auth = buildAuth();
       if (Object.keys(auth).length > 0) socketOptions.auth = auth;
-      handshakeUserId = tokenUserId(currentAuthToken);
       const socket = io(SOCKET_HOST, socketOptions);
+      // Record the identity every handshake actually carried, reconnects
+      // included: a tab resumed after its token expired reconnects as a guest,
+      // and the refresh that follows must then bounce even though the account
+      // is unchanged.
+      socket.on('connect', () => {
+        handshakeUserId = acceptedUserId((socket.auth as Record<string, string> | undefined)?.token ?? null);
+      });
 
       (window as any).socket = socket;
 
