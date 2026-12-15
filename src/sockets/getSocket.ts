@@ -4,6 +4,35 @@ import getLocalId from '../localAuth';
 
 let websocketPromise: Promise<Socket> | undefined;
 let currentAuthToken: string | null = null;
+// The account the live connection's handshake carried (null for a guest).
+let handshakeUserId: string | null = null;
+
+// The first connection waits for AuthProvider's session restore, so a
+// signed-in user's socket opens with their token instead of opening as a
+// guest and bouncing a moment later when the token arrives. Capped, so a slow
+// or hanging refresh call never holds a guest's game hostage.
+export const AUTH_READY_TIMEOUT_MS = 3000;
+let resolveAuthReady: () => void = () => {};
+const authReady = new Promise<void>((resolve) => {
+  resolveAuthReady = resolve;
+});
+
+export function markSocketAuthReady() {
+  resolveAuthReady();
+}
+
+/** The account a token belongs to, or null for a guest or an unreadable token. */
+export function tokenUserId(token: string | null): string | null {
+  if (!token) return null;
+  try {
+    const payload = token.split('.')[1];
+    const json = atob(payload.replace(/-/g, '+').replace(/_/g, '/'));
+    const userId = JSON.parse(json)?.userId;
+    return typeof userId === 'string' ? userId : null;
+  } catch {
+    return null;
+  }
+}
 
 function buildAuth(): Record<string, string> {
   const auth: Record<string, string> = {};
@@ -16,22 +45,28 @@ function buildAuth(): Record<string, string> {
 export function setSocketAuthToken(token: string | null) {
   if (currentAuthToken === token) return;
   currentAuthToken = token;
-  // The active socket's handshake.auth was sealed at io() creation time, so
-  // a guest socket keeps presenting null/old tokens even after sign-in.
-  // Mutate socket.auth in place and bounce the connection so the server-side
-  // checks that depend on socket.data.authUser (owner bypass in join_game,
-  // verifiedUserId stamping on game_event) see the new identity. We reuse
-  // the same Socket instance so GameModel's reference + 'kicked'/'connect'
-  // listeners stay attached, and the reconnect handler re-issues join_game.
-  if (websocketPromise) {
-    websocketPromise
-      .then((socket) => {
-        socket.auth = buildAuth();
-        if (socket.connected) socket.disconnect();
-        socket.connect();
-      })
-      .catch(() => {});
-  }
+  if (!websocketPromise) return;
+  websocketPromise
+    .then((socket) => {
+      // handshake.auth is read only when a connection opens, so always store
+      // the new token for the next (re)connect.
+      socket.auth = buildAuth();
+      // The server reads the identity once, at the handshake, and keeps it for
+      // the connection's life (socket.data.authUser: the owner bypass in
+      // join_game, verifiedUserId on game events). A refreshed token for the
+      // same account changes nothing there, so only bounce when the account
+      // changes: sign-in, sign-out, a different user. Bouncing on every
+      // refresh (~14 min) and on the token's arrival after page load cost a
+      // full resync of the game each time. The same Socket instance is reused
+      // so GameModel's listeners stay attached and its reconnect handler
+      // re-issues join_game.
+      const userId = tokenUserId(currentAuthToken);
+      if (userId === handshakeUserId) return;
+      handshakeUserId = userId;
+      if (socket.connected) socket.disconnect();
+      socket.connect();
+    })
+    .catch(() => {});
 }
 
 // Drop the cached socket promise. Used after we deliberately disconnect
@@ -41,6 +76,7 @@ export function setSocketAuthToken(token: string | null) {
 // never rejoin/sync until a full page reload.
 export function resetSocket() {
   websocketPromise = undefined;
+  handshakeUserId = null;
   (window as any).socket = undefined;
   (window as any).connectionStatus = undefined;
 }
@@ -48,6 +84,7 @@ export function resetSocket() {
 export const getSocket = () => {
   if (!websocketPromise) {
     websocketPromise = (async () => {
+      await Promise.race([authReady, new Promise((resolve) => setTimeout(resolve, AUTH_READY_TIMEOUT_MS))]);
       // Start with long-polling (works on every network we care about,
       // including ones that strip WebSocket Upgrade headers — corporate
       // proxies, some mobile carriers, captive portals) and let Engine.IO
@@ -66,6 +103,7 @@ export const getSocket = () => {
       // both this and the JWT-derived userId for ban/lock checks.
       const auth = buildAuth();
       if (Object.keys(auth).length > 0) socketOptions.auth = auth;
+      handshakeUserId = tokenUserId(currentAuthToken);
       const socket = io(SOCKET_HOST, socketOptions);
 
       (window as any).socket = socket;

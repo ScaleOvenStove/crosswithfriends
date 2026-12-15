@@ -1,6 +1,6 @@
 import {createContext, useState, useEffect, useCallback, useRef} from 'react';
 import {refreshAccessToken, logout as apiLogout, getMe, linkIdentity, updatePreferences} from '../api/auth';
-import {setSocketAuthToken} from '../sockets/getSocket';
+import {setSocketAuthToken, markSocketAuthReady} from '../sockets/getSocket';
 import getLocalId from '../localAuth';
 
 const AuthContext = createContext({});
@@ -89,6 +89,10 @@ export function AuthProvider({children}) {
       try {
         const result = await refreshAccessToken();
         if (result) {
+          // Hand the socket its token now rather than in the effect after the
+          // next render, so the first connection opens as this user.
+          setSocketAuthToken(result.accessToken);
+          markSocketAuthReady();
           setAccessToken(result.accessToken);
           const me = await getMe(result.accessToken);
           if (me) {
@@ -102,6 +106,7 @@ export function AuthProvider({children}) {
       } catch (_e) {
         // No valid session, stay as guest
       } finally {
+        markSocketAuthReady();
         setLoading(false);
       }
     })();
