@@ -3,6 +3,7 @@ import {makeGrid} from '../gameUtils';
 import {pool} from './pool';
 import {getPuzzle} from './puzzle';
 import {getGameSnapshot} from './game_snapshot';
+import {recordGamePlayer} from './game_players';
 
 const INITIAL_CLOCK = {lastUpdated: 0, totalTime: 0, trueTotalTime: 0, paused: true};
 
@@ -323,12 +324,17 @@ export async function gameExists(gid: string): Promise<boolean> {
 export async function addGameEvent(gid: string, event: GameEvent) {
   // event.user is historically always null; fall back to params.id (the player's dfac_id)
   const uid = event.user || event.params?.id || null;
+  const ts = new Date(event.timestamp).toISOString();
   await pool.query(
     `
       INSERT INTO game_events (gid, uid, ts, event_type, event_payload)
       VALUES ($1, $2, $3, $4, $5)`,
-    [gid, uid, new Date(event.timestamp).toISOString(), event.type, event]
+    [gid, uid, ts, event.type, event]
   );
+  // Keep the player's game_players row current. Best-effort and throttled:
+  // it never fails the event, and writes at most once per player per game
+  // every few minutes.
+  if (uid) await recordGamePlayer(gid, uid, ts);
 }
 
 export type GameCreator = {userId?: string | null; dfacId?: string | null};

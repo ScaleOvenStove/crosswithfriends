@@ -75,7 +75,9 @@ describe('SocketManager', () => {
         params: {id: 'p1'},
       });
 
-      expect(pool.query).toHaveBeenCalledTimes(1);
+      // The event, then the player's game_players row (see model/game_players)
+      const sqls = pool.query.mock.calls.map(([sql]) => String(sql));
+      expect(sqls.filter((sql) => sql.includes('INSERT INTO game_events'))).toHaveLength(1);
       expect(toFn).toHaveBeenCalledWith('game-g1');
       expect(emitFn).toHaveBeenCalledWith('game_event', expect.objectContaining({type: 'updateCell'}));
     });

@@ -75,6 +75,12 @@ CREATE EXTENSION IF NOT EXISTS pg_trgm;
 \ir create_game_snapshots.sql
 
 -- ============================================================
+-- 10b. game_players (no dependencies; filled by addGameEvent and
+--     saveGameSnapshot)
+-- ============================================================
+\ir create_game_players.sql
+
+-- ============================================================
 -- 11. game_dismissals (depends on users)
 -- ============================================================
 \ir create_game_dismissals.sql
