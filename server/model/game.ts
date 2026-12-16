@@ -332,9 +332,12 @@ export async function addGameEvent(gid: string, event: GameEvent) {
     [gid, uid, ts, event.type, event]
   );
   // Keep the player's game_players row current. Best-effort and throttled:
-  // it never fails the event, and writes at most once per player per game
-  // every few minutes.
-  if (uid) await recordGamePlayer(gid, uid, ts);
+  // at most one write per player per game every few minutes. Not awaited:
+  // the caller broadcasts and acknowledges the move after this returns, and
+  // the client resends a move whose ack takes over 10s. An upkeep write
+  // waiting on a row lock (the backfill holds some) must not cost a
+  // duplicate move. recordGamePlayer catches and reports its own errors.
+  if (uid) void recordGamePlayer(gid, uid, ts);
 }
 
 export type GameCreator = {userId?: string | null; dfacId?: string | null};

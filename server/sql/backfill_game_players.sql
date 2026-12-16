@@ -9,7 +9,7 @@
 -- rows the live server writes while it runs, and re-running it repairs rows a
 -- best-effort live write missed.
 --
--- Not inside a transaction: step 3 commits per batch (COMMIT in a DO block
+-- Not inside a transaction: every step commits per batch (COMMIT in a DO block
 -- needs autocommit, psql's default). Don't run it with --single-transaction.
 --
 -- Steps:
@@ -24,47 +24,77 @@
 
 SET statement_timeout = 0;
 
-\echo 1. game_events by uid
-INSERT INTO game_players (dfac_id, gid, pid, solved, last_activity)
-SELECT e.uid, e.gid, COALESCE(ce.pid, gs.pid), gs.gid IS NOT NULL, e.last_ts
-FROM (
-  SELECT uid, gid, MAX(ts) AS last_ts
-  FROM game_events
-  WHERE uid IS NOT NULL AND uid <> '' AND length(uid) <= 128 AND ts IS NOT NULL
-  GROUP BY uid, gid
-) e
-LEFT JOIN LATERAL (
-  SELECT event_payload->'params'->>'pid' AS pid FROM game_events
-  WHERE gid = e.gid AND event_type = 'create' ORDER BY ts ASC LIMIT 1
-) ce ON true
-LEFT JOIN game_snapshots gs ON gs.gid = e.gid
-ON CONFLICT (dfac_id, gid) DO UPDATE SET
-  solved = game_players.solved OR EXCLUDED.solved,
-  last_activity = GREATEST(game_players.last_activity, EXCLUDED.last_activity),
-  pid = COALESCE(game_players.pid, EXCLUDED.pid);
+\echo 1-2. game_events players, in batches of 2000 games
+-- Batched by gid (keyset over game_events_gid_ts_idx) and committed per batch
+-- for the same reason as step 3: an upsert holds its rows' locks until it
+-- commits, and the live server's upkeep writes to these same rows. Short
+-- batches keep any such wait to a moment.
+DO $$
+DECLARE
+  last_gid text := '';
+  batch_last text;
+  n bigint;
+  total bigint := 0;
+BEGIN
+  LOOP
+    SELECT max(gid) INTO batch_last
+    FROM (SELECT DISTINCT gid FROM game_events WHERE gid > last_gid ORDER BY gid LIMIT 2000) b;
+    EXIT WHEN batch_last IS NULL;
 
-\echo 2. game_events by params.id where it differs from uid
-INSERT INTO game_players (dfac_id, gid, pid, solved, last_activity)
-SELECT e.dfac_id, e.gid, COALESCE(ce.pid, gs.pid), gs.gid IS NOT NULL, e.last_ts
-FROM (
-  SELECT event_payload->'params'->>'id' AS dfac_id, gid, MAX(ts) AS last_ts
-  FROM game_events
-  WHERE uid IS DISTINCT FROM (event_payload->'params'->>'id')
-    AND (event_payload->'params'->>'id') <> '' AND length(event_payload->'params'->>'id') <= 128
-    AND ts IS NOT NULL
-  GROUP BY 1, 2
-) e
-LEFT JOIN LATERAL (
-  SELECT event_payload->'params'->>'pid' AS pid FROM game_events
-  WHERE gid = e.gid AND event_type = 'create' ORDER BY ts ASC LIMIT 1
-) ce ON true
-LEFT JOIN game_snapshots gs ON gs.gid = e.gid
-ON CONFLICT (dfac_id, gid) DO UPDATE SET
-  solved = game_players.solved OR EXCLUDED.solved,
-  last_activity = GREATEST(game_players.last_activity, EXCLUDED.last_activity),
-  pid = COALESCE(game_players.pid, EXCLUDED.pid);
+    -- 1. by game_events.uid
+    INSERT INTO game_players (dfac_id, gid, pid, solved, last_activity)
+    SELECT e.uid, e.gid, COALESCE(ce.pid, gs.pid), gs.gid IS NOT NULL, e.last_ts
+    FROM (
+      SELECT uid, gid, MAX(ts) AS last_ts
+      FROM game_events
+      WHERE gid > last_gid AND gid <= batch_last
+        AND uid IS NOT NULL AND uid <> '' AND length(uid) <= 128 AND ts IS NOT NULL
+      GROUP BY uid, gid
+    ) e
+    LEFT JOIN LATERAL (
+      SELECT event_payload->'params'->>'pid' AS pid FROM game_events
+      WHERE gid = e.gid AND event_type = 'create' ORDER BY ts ASC LIMIT 1
+    ) ce ON true
+    LEFT JOIN game_snapshots gs ON gs.gid = e.gid
+    ON CONFLICT (dfac_id, gid) DO UPDATE SET
+      solved = game_players.solved OR EXCLUDED.solved,
+      last_activity = GREATEST(game_players.last_activity, EXCLUDED.last_activity),
+      pid = COALESCE(game_players.pid, EXCLUDED.pid);
+    GET DIAGNOSTICS n = ROW_COUNT;
+    total := total + n;
 
-\echo 3. game_snapshots players, in batches of 20000 games
+    -- 2. by params.id where it differs from uid
+    INSERT INTO game_players (dfac_id, gid, pid, solved, last_activity)
+    SELECT e.dfac_id, e.gid, COALESCE(ce.pid, gs.pid), gs.gid IS NOT NULL, e.last_ts
+    FROM (
+      SELECT event_payload->'params'->>'id' AS dfac_id, gid, MAX(ts) AS last_ts
+      FROM game_events
+      WHERE gid > last_gid AND gid <= batch_last
+        AND uid IS DISTINCT FROM (event_payload->'params'->>'id')
+        AND (event_payload->'params'->>'id') <> '' AND length(event_payload->'params'->>'id') <= 128
+        AND ts IS NOT NULL
+      GROUP BY 1, 2
+    ) e
+    LEFT JOIN LATERAL (
+      SELECT event_payload->'params'->>'pid' AS pid FROM game_events
+      WHERE gid = e.gid AND event_type = 'create' ORDER BY ts ASC LIMIT 1
+    ) ce ON true
+    LEFT JOIN game_snapshots gs ON gs.gid = e.gid
+    ON CONFLICT (dfac_id, gid) DO UPDATE SET
+      solved = game_players.solved OR EXCLUDED.solved,
+      last_activity = GREATEST(game_players.last_activity, EXCLUDED.last_activity),
+      pid = COALESCE(game_players.pid, EXCLUDED.pid);
+    GET DIAGNOSTICS n = ROW_COUNT;
+    total := total + n;
+
+    COMMIT;
+    RAISE NOTICE 'events through %: % rows so far', batch_last, total;
+    last_gid := batch_last;
+  END LOOP;
+END
+$$;
+
+\echo 3. game_snapshots players, in batches of 5000 games
 -- Keyset over the primary key, so each batch reads only its own rows. Reading
 -- the users map detoasts each snapshot (the bulk of the table's 5 GB), which
 -- is why this commits as it goes instead of holding one long transaction.
@@ -77,7 +107,7 @@ DECLARE
 BEGIN
   LOOP
     SELECT max(gid) INTO batch_last
-    FROM (SELECT gid FROM game_snapshots WHERE gid > last_gid ORDER BY gid LIMIT 20000) b;
+    FROM (SELECT gid FROM game_snapshots WHERE gid > last_gid ORDER BY gid LIMIT 5000) b;
     EXIT WHEN batch_last IS NULL;
 
     INSERT INTO game_players (dfac_id, gid, pid, solved, last_activity)

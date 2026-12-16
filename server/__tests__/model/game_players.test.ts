@@ -116,6 +116,17 @@ describe('addGameEvent keeps game_players current', () => {
     expect(pool.query.mock.calls[1][1]).toEqual(['dfac-1', 'g1', TS]);
   });
 
+  it('does not wait for the player row, so a stalled upkeep write cannot delay the move ack', async () => {
+    pool.query
+      .mockResolvedValueOnce({rows: []}) // the event insert
+      .mockImplementationOnce(() => new Promise(() => {})); // upkeep blocked on a row lock
+
+    await expect(
+      addGameEvent('g1', {timestamp: Date.parse(TS), type: 'updateCell', params: {id: 'dfac-1'}})
+    ).resolves.toBeUndefined();
+    expect(playerWrites()).toHaveLength(1);
+  });
+
   it('writes no player row for an event without a player (the create event)', async () => {
     await addGameEvent('g1', {user: '', timestamp: Date.parse(TS), type: 'create', params: {pid: 'p1'}});
     expect(playerWrites()).toHaveLength(0);
