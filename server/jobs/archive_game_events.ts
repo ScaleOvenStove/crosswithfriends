@@ -231,7 +231,16 @@ const SOLVED_COUNT_SQL = `
 
 // Category 2 delete re-checks that no snapshot or solve record appeared
 // between discovery and delete (e.g. the game was solved in that window).
+// The game's game_players rows go in the same statement: the status, game
+// list and in-progress queries read players from there, and would otherwise
+// keep listing a game that no longer exists. rowCount stays the events count.
 const ABANDONED_DELETE_SQL = `
+  WITH players AS (
+    DELETE FROM game_players gp
+    WHERE gp.gid = ANY($1)
+      AND NOT EXISTS (SELECT 1 FROM game_snapshots gs WHERE gs.gid = gp.gid)
+      AND NOT EXISTS (SELECT 1 FROM puzzle_solves ps WHERE ps.gid = gp.gid)
+  )
   DELETE FROM game_events ge
   WHERE ge.gid = ANY($1)
     AND NOT EXISTS (SELECT 1 FROM game_snapshots gs WHERE gs.gid = ge.gid)
