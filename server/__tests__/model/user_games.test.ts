@@ -10,6 +10,7 @@ import {
   getAuthenticatedPuzzleStatuses,
   getGuestPuzzleStatuses,
   clearUserGamesCache,
+  GP_SOLVED_SQL,
 } from '../../model/user_games';
 
 describe('getUserGamesForPuzzle', () => {
@@ -166,7 +167,6 @@ describe('getUserGamesForPuzzle', () => {
     const mainQuery = pool.query.mock.calls[0][0] as string;
     expect(mainQuery).toContain('WHERE gp.dfac_id = ANY($1) AND gp.pid = $2');
     expect(mainQuery).not.toContain('game_events');
-    expect(mainQuery).not.toContain('game_snapshots');
   });
 
   it('handles null last_activity', async () => {
@@ -270,7 +270,6 @@ describe('status queries after the archive job', () => {
     expect(sql).toContain('WHERE gp.dfac_id = $1 AND gp.pid IS NOT NULL');
     expect(sql).toContain('FROM firebase_history fh');
     expect(sql).not.toContain('game_events');
-    expect(sql).not.toContain('game_snapshots');
     expect(params).toEqual(['guest-1']);
   });
 
@@ -282,10 +281,30 @@ describe('status queries after the archive job', () => {
     const sql = pool.query.mock.calls[1][0] as string;
     expect(sql).toContain('WHERE gp.dfac_id = ANY($1) AND gp.pid IS NOT NULL');
     expect(sql).toMatch(
-      /gp\.solved\s+OR NOT EXISTS \(SELECT 1 FROM game_dismissals gd WHERE gd\.gid = gp\.gid/
+      /g\.solved\s+OR NOT EXISTS \(SELECT 1 FROM game_dismissals gd WHERE gd\.gid = g\.gid/
     );
     expect(sql).not.toContain('game_events');
-    expect(sql).not.toContain('game_snapshots');
+  });
+
+  // saveGameSnapshot marks players solved only best-effort; a failed write
+  // must not leave a solved game reading as started.
+  it('every reader falls back to the snapshot for rows not marked solved', async () => {
+    pool.query.mockResolvedValue({rows: []});
+    await getGuestPuzzleStatuses('guest-1');
+    pool.query.mockResolvedValueOnce({rows: [{dfac_id: 'dfac-abc'}]});
+    await getAuthenticatedPuzzleStatuses('user-123');
+    await getUserGamesForPuzzle('456', {dfacId: 'guest-1'});
+
+    expect(GP_SOLVED_SQL).toContain(
+      'gp.solved OR EXISTS (SELECT 1 FROM game_snapshots gs WHERE gs.gid = gp.gid)'
+    );
+    const sqls = pool.query.mock.calls
+      .map(([sql]: [string]) => sql)
+      .filter((s: string) => s.includes('game_players'));
+    expect(sqls).toHaveLength(3);
+    for (const sql of sqls) expect(sql).toContain(`${GP_SOLVED_SQL} AS solved`);
+    // The dismissal filter keeps a solved game even when only the snapshot says so.
+    expect(sqls[1]).toMatch(/WHERE g\.solved\s+OR NOT EXISTS/);
   });
 
   it('no schema script creates the snapshot players index any more', () => {

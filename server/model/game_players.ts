@@ -44,8 +44,10 @@ export function resetGamePlayerThrottle(): void {
  *
  * A new row takes the game's pid from its create event, or from its snapshot
  * when the create event is gone, and starts solved if the game already has a
- * snapshot (someone joining a game after it was solved). An existing row only
- * moves last_activity forward; solved is saveGameSnapshot's to set.
+ * snapshot (someone joining a game after it was solved). An existing row
+ * moves last_activity forward, and turns solved if the game has a snapshot by
+ * now: saveGameSnapshot normally sets it, but only best-effort, so this lets
+ * later activity repair a write that failed. It never turns solved back off.
  */
 export async function recordGamePlayer(gid: string, dfacId: unknown, ts: string): Promise<void> {
   if (typeof dfacId !== 'string' || dfacId.length === 0 || dfacId.length > MAX_DFAC_ID_LENGTH) return;
@@ -73,7 +75,8 @@ export async function recordGamePlayer(gid: string, dfacId: unknown, ts: string)
        )
        ON CONFLICT (dfac_id, gid) DO UPDATE SET
          last_activity = GREATEST(game_players.last_activity, EXCLUDED.last_activity),
-         pid = COALESCE(game_players.pid, EXCLUDED.pid)`,
+         pid = COALESCE(game_players.pid, EXCLUDED.pid),
+         solved = game_players.solved OR EXCLUDED.solved`,
       [dfacId, gid, ts]
     );
   } catch (err) {

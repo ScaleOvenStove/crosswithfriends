@@ -2,6 +2,14 @@ import {readPool} from './pool';
 import {getDfacIdsForUser} from './user';
 import {TTLCache} from './ttl_cache';
 
+/**
+ * A game_players row's solved state. saveGameSnapshot marks every player
+ * solved, but best-effort, so a row whose write failed falls back to the
+ * snapshot itself: a primary-key probe, made only for rows not already
+ * marked solved (OR stops at the first true operand).
+ */
+export const GP_SOLVED_SQL = '(gp.solved OR EXISTS (SELECT 1 FROM game_snapshots gs WHERE gs.gid = gp.gid))';
+
 export type PuzzleStatusMap = {[pid: string]: 'solved' | 'started'};
 
 export type UserGameItem = {
@@ -65,7 +73,7 @@ export async function getGuestPuzzleStatuses(dfacId: string): Promise<PuzzleStat
       `SELECT pid, CASE WHEN bool_or(solved) THEN 'solved' ELSE 'started' END AS status
        FROM (
          -- An index-only scan of the player's game_players entries
-         SELECT gp.pid, gp.solved
+         SELECT gp.pid, ${GP_SOLVED_SQL} AS solved
          FROM game_players gp
          WHERE gp.dfac_id = $1 AND gp.pid IS NOT NULL
 
@@ -107,13 +115,14 @@ export async function getAuthenticatedPuzzleStatuses(userId: string): Promise<Pu
       `SELECT pid, CASE WHEN bool_or(solved) THEN 'solved' ELSE 'started' END AS status
        FROM (
          -- One index-only scan per linked dfac_id
-         SELECT gp.pid, gp.solved
-         FROM game_players gp
-         WHERE gp.dfac_id = ANY($1) AND gp.pid IS NOT NULL
-           AND (
-             gp.solved
-             OR NOT EXISTS (SELECT 1 FROM game_dismissals gd WHERE gd.gid = gp.gid AND gd.user_id = $2)
-           )
+         SELECT g.pid, g.solved
+         FROM (
+           SELECT gp.gid, gp.pid, ${GP_SOLVED_SQL} AS solved
+           FROM game_players gp
+           WHERE gp.dfac_id = ANY($1) AND gp.pid IS NOT NULL
+         ) g
+         WHERE g.solved
+           OR NOT EXISTS (SELECT 1 FROM game_dismissals gd WHERE gd.gid = g.gid AND gd.user_id = $2)
 
          UNION ALL
 
@@ -191,7 +200,7 @@ export async function getUserGamesForPuzzle(
          -- puzzle_solves stays as a second source for signed-in solvers.
          SELECT gid, MAX(last_activity) AS last_activity, true AS v2, bool_or(solved) AS solved
          FROM (
-           SELECT gp.gid, gp.last_activity, gp.solved
+           SELECT gp.gid, gp.last_activity, ${GP_SOLVED_SQL} AS solved
            FROM game_players gp
            WHERE gp.dfac_id = ANY($1) AND gp.pid = $2
            ${
