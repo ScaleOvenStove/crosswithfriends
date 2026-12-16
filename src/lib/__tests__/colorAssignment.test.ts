@@ -1,4 +1,4 @@
-import {AUTO_ASSIGN_COLORS, PALETTE_COLORS, pickDistinctColor} from '../colorAssignment';
+import {AUTO_ASSIGN_COLORS, PALETTE_COLORS, pickDistinctColor, resolvePlayerColor} from '../colorAssignment';
 
 describe('PALETTE_COLORS', () => {
   it('contains the 18 auto-assign colors plus a pale grey', () => {
@@ -73,5 +73,44 @@ describe('pickDistinctColor', () => {
     const dist = Math.abs(hue - 147) % 360;
     const angularDist = dist > 180 ? 360 - dist : dist;
     expect(angularDist).toBeGreaterThan(30);
+  });
+});
+
+describe('resolvePlayerColor', () => {
+  const orange = 'hsl(36,100%,50%)';
+  const blue = 'hsl(207,90%,54%)';
+
+  it('keeps the color the player already has in this game, even if it clashes', () => {
+    expect(resolvePlayerColor({ownColor: orange, preferredColor: blue, otherColors: [orange]})).toBe(orange);
+  });
+
+  it('uses the remembered color when nobody else in the game has it', () => {
+    expect(resolvePlayerColor({preferredColor: orange, otherColors: [blue]})).toBe(orange);
+  });
+
+  it('does not bring a remembered color into a game where another player has it', () => {
+    const color = resolvePlayerColor({preferredColor: orange, otherColors: [orange]});
+    expect(color).not.toBe(orange);
+    expect(AUTO_ASSIGN_COLORS).toContain(color);
+  });
+
+  it('treats colors differing only in spacing or case as the same', () => {
+    const color = resolvePlayerColor({preferredColor: 'HSL(36, 100%, 50%)', otherColors: [orange]});
+    expect(color).not.toBe('HSL(36, 100%, 50%)');
+  });
+
+  it('gives three returning players with the same remembered color three different colors', () => {
+    const taken: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      taken.push(resolvePlayerColor({preferredColor: orange, otherColors: [...taken]}));
+    }
+    expect(new Set(taken).size).toBe(3);
+    expect(taken[0]).toBe(orange);
+  });
+
+  it('picks a distinct palette color when there is no preference', () => {
+    const color = resolvePlayerColor({preferredColor: null, otherColors: [orange]});
+    expect(color).not.toBe(orange);
+    expect(AUTO_ASSIGN_COLORS).toContain(color);
   });
 });
