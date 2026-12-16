@@ -243,7 +243,9 @@ jobs:
     # deterministic.
     services:
       postgres:
-        image: postgres:16
+        # Amazon ECR Public mirror of the official Docker Hub image: anonymous
+        # pulls from Docker Hub on shared GitHub runners hit its rate limit (429).
+        image: public.ecr.aws/docker/library/postgres:16
         env:
           POSTGRES_USER: dfacadmin
           POSTGRES_PASSWORD: testpassword
