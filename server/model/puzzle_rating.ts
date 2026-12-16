@@ -86,18 +86,9 @@ async function listAllUserGameIdsForPuzzle(pid: string, userId: string): Promise
   const pidInt = Number.isFinite(Number(pid)) ? Number(pid) : null;
   const result = await pool.query(
     `SELECT DISTINCT gid FROM (
-       SELECT ug.gid
-       FROM (
-         SELECT DISTINCT gid FROM game_events
-         WHERE uid = ANY($1) OR (event_payload->'params'->>'id') = ANY($1)
-       ) ug
-       LEFT JOIN LATERAL (
-         SELECT event_payload->'params'->>'pid' AS pid
-         FROM game_events
-         WHERE gid = ug.gid AND event_type = 'create' LIMIT 1
-       ) ce ON true
-       LEFT JOIN game_snapshots gs ON gs.gid = ug.gid
-       WHERE COALESCE(ce.pid, gs.pid) = $2
+       SELECT gp.gid
+       FROM game_players gp
+       WHERE gp.dfac_id = ANY($1) AND gp.pid = $2
 
        UNION
 

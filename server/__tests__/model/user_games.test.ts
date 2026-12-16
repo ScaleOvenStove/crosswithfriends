@@ -10,7 +10,6 @@ import {
   getAuthenticatedPuzzleStatuses,
   getGuestPuzzleStatuses,
   clearUserGamesCache,
-  SNAPSHOT_PLAYERS_SQL,
 } from '../../model/user_games';
 
 describe('getUserGamesForPuzzle', () => {
@@ -154,18 +153,20 @@ describe('getUserGamesForPuzzle', () => {
     await getUserGamesForPuzzle('456', {dfacId: 'guest-dfac-123'});
 
     // Guests have no user_id, so the puzzle_solves UNION branch is omitted;
-    // the snapshot's players stand in for it (next test).
+    // game_players stands in for it (next test).
     const mainQuery = pool.query.mock.calls[0][0] as string;
     expect(mainQuery).not.toContain('FROM puzzle_solves');
   });
 
-  it("finds archived solved games through the snapshot's players, for guests too", async () => {
+  it('finds games through game_players, for guests too', async () => {
     pool.query.mockResolvedValueOnce({rows: []});
 
     await getUserGamesForPuzzle('456', {dfacId: 'guest-dfac-123'});
 
     const mainQuery = pool.query.mock.calls[0][0] as string;
-    expect(mainQuery).toContain(`WHERE gs.pid = $2 AND ${SNAPSHOT_PLAYERS_SQL} ?| $1`);
+    expect(mainQuery).toContain('WHERE gp.dfac_id = ANY($1) AND gp.pid = $2');
+    expect(mainQuery).not.toContain('game_events');
+    expect(mainQuery).not.toContain('game_snapshots');
   });
 
   it('handles null last_activity', async () => {
@@ -253,37 +254,45 @@ describe('getAuthenticatedPuzzleStatuses', () => {
 });
 
 // The archive job deletes a solved game's events, and its create event carries
-// no player id, so these queries must also match the snapshot's players or the
-// "Complete" badge disappears the day after the solve.
+// no player id, so the status queries read game_players, which outlives the
+// archive, and never game_events or game_snapshots.
 describe('status queries after the archive job', () => {
   beforeEach(() => {
     resetPoolMocks();
     clearUserGamesCache();
   });
 
-  it("guest statuses include solved games found through the snapshot's players", async () => {
+  it('guest statuses read game_players and firebase_history only', async () => {
     pool.query.mockResolvedValueOnce({rows: [{pid: 'p1', status: 'solved'}]});
 
     expect(await getGuestPuzzleStatuses('guest-1')).toEqual({p1: 'solved'});
     const [sql, params] = pool.query.mock.calls[0];
-    expect(sql).toContain(`WHERE ${SNAPSHOT_PLAYERS_SQL} ? $1`);
+    expect(sql).toContain('WHERE gp.dfac_id = $1 AND gp.pid IS NOT NULL');
+    expect(sql).toContain('FROM firebase_history fh');
+    expect(sql).not.toContain('game_events');
+    expect(sql).not.toContain('game_snapshots');
     expect(params).toEqual(['guest-1']);
   });
 
-  it("authenticated statuses include solved games found through the snapshot's players", async () => {
+  it('authenticated statuses read game_players and keep solved games when dismissed', async () => {
     pool.query.mockResolvedValueOnce({rows: [{dfac_id: 'dfac-abc'}]});
     pool.query.mockResolvedValueOnce({rows: []});
 
     await getAuthenticatedPuzzleStatuses('user-123');
-    expect(pool.query.mock.calls[1][0]).toContain(`WHERE ${SNAPSHOT_PLAYERS_SQL} ?| $1`);
+    const sql = pool.query.mock.calls[1][0] as string;
+    expect(sql).toContain('WHERE gp.dfac_id = ANY($1) AND gp.pid IS NOT NULL');
+    expect(sql).toMatch(
+      /gp\.solved\s+OR NOT EXISTS \(SELECT 1 FROM game_dismissals gd WHERE gd\.gid = gp\.gid/
+    );
+    expect(sql).not.toContain('game_events');
+    expect(sql).not.toContain('game_snapshots');
   });
 
-  // The planner uses an expression index only for an identical expression.
-  it.each(['create_game_snapshots.sql', 'alter_game_snapshots_add_players_index.sql'])(
-    '%s indexes the same expression the queries use',
-    (file) => {
-      const ddl = readFileSync(path.join(__dirname, '../../sql', file), 'utf8');
-      expect(ddl).toContain(`USING gin (${SNAPSHOT_PLAYERS_SQL.replace('gs.snapshot', 'snapshot')})`);
-    }
-  );
+  it('no schema script creates the snapshot players index any more', () => {
+    const dir = path.join(__dirname, '../../sql');
+    expect(readFileSync(path.join(dir, 'create_game_snapshots.sql'), 'utf8')).not.toContain('players_idx');
+    expect(readFileSync(path.join(dir, 'alter_game_snapshots_drop_players_index.sql'), 'utf8')).toContain(
+      'DROP INDEX CONCURRENTLY IF EXISTS public.game_snapshots_players_idx'
+    );
+  });
 });
