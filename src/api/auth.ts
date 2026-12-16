@@ -111,7 +111,7 @@ export async function linkIdentity(accessToken: string, dfacId: string): Promise
       'Content-Type': 'application/json',
       Authorization: `Bearer ${accessToken}`,
     },
-    body: JSON.stringify({dfacId, dfacSecret: getLocalSecret() ?? undefined}),
+    body: JSON.stringify({dfacId, dfacSecret: (await getLocalSecret()) ?? undefined}),
   });
 }
 

@@ -39,10 +39,17 @@ function getLocalId() {
  * and from then on accepts only that one.
  *
  * null when storage is blocked: such a browser has a throwaway id anyway.
+ *
+ * Tabs share the id, so they must share one secret. Two tabs opening at once
+ * (a browser restoring its session) would otherwise each see no secret, each
+ * create one, and the server would keep whichever registered first while
+ * storage kept whichever was written last: a mismatch that never heals. A
+ * Web Lock serializes the read-or-create across tabs; browsers without the
+ * Locks API fall back to doing it unguarded.
  */
 const secretKey = 'dfac-secret';
 const SECRET_RE = /^[0-9a-f]{64}$/;
-let cachedSecret;
+let secretPromise;
 
 function genSecret() {
   const bytes = new Uint8Array(32);
@@ -50,25 +57,35 @@ function genSecret() {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-export function getLocalSecret() {
-  if (cachedSecret !== undefined) return cachedSecret;
-  if (getLocalId().startsWith('anon')) {
-    cachedSecret = null;
-    return cachedSecret;
-  }
+function readOrCreateSecret() {
   const stored = getStoredItem(secretKey);
-  if (stored && SECRET_RE.test(stored)) {
-    cachedSecret = stored;
-    return cachedSecret;
-  }
+  if (stored && SECRET_RE.test(stored)) return stored;
   let secret = null;
   try {
     secret = genSecret();
   } catch {
-    secret = null;
+    return null;
   }
-  cachedSecret = secret && setStoredItem(secretKey, secret) ? secret : null;
-  return cachedSecret;
+  return setStoredItem(secretKey, secret) ? secret : null;
+}
+
+async function loadSecret() {
+  if (getLocalId().startsWith('anon')) return null;
+  const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
+  if (locks?.request) {
+    try {
+      return await locks.request(secretKey, () => readOrCreateSecret());
+    } catch {
+      // Fall through: a lock failure shouldn't cost the guest their secret.
+    }
+  }
+  return readOrCreateSecret();
+}
+
+/** Resolves to this browser's guest secret, or null (see above). */
+export function getLocalSecret() {
+  if (!secretPromise) secretPromise = loadSecret();
+  return secretPromise;
 }
 
 export default getLocalId;

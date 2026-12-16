@@ -2,7 +2,7 @@ import {io} from 'socket.io-client';
 
 vi.mock('socket.io-client', () => ({io: vi.fn()}));
 vi.mock('../../api/constants', () => ({SOCKET_HOST: 'http://socket.test'}));
-vi.mock('../../localAuth', () => ({default: () => 'dfac-1', getLocalSecret: () => 'f'.repeat(64)}));
+vi.mock('../../localAuth', () => ({default: () => 'dfac-1', getLocalSecret: async () => 'f'.repeat(64)}));
 
 type Handler = (data?: unknown) => void;
 type FakeSocket = {

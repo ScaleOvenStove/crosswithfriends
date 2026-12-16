@@ -88,8 +88,18 @@ export async function claimGuestKey(dfacId: unknown, secret: unknown): Promise<G
     [dfacId, hash, enforced]
   );
   // The CTE's insert isn't visible to the second SELECT, so at most one of
-  // the two branches returns a row.
-  const stored = rows[0]?.secret_hash;
+  // the two branches returns a row. Neither does when another connection
+  // registered the id concurrently: the insert waited for it and hit the
+  // conflict, but this statement's snapshot predates its commit. A new
+  // statement sees it.
+  let stored = rows[0]?.secret_hash;
+  if (!stored) {
+    const again = await pool.query<{secret_hash: Buffer}>(
+      'SELECT secret_hash FROM guest_keys WHERE dfac_id = $1',
+      [dfacId]
+    );
+    stored = again.rows[0]?.secret_hash;
+  }
   if (!stored) return 'unregistered';
   if (stored.length === hash.length && timingSafeEqual(stored, hash)) {
     if (matchedHere.size >= MATCHED_MAX) matchedHere.clear();

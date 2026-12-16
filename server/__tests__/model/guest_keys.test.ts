@@ -63,8 +63,17 @@ describe('claimGuestKey', () => {
   });
 
   it('reports unregistered when no key is on record and none could be recorded', async () => {
-    pool.query.mockResolvedValueOnce({rows: []});
+    pool.query.mockResolvedValueOnce({rows: []}).mockResolvedValueOnce({rows: []});
     expect(await claimGuestKey('dfac-1', SECRET)).toBe('unregistered');
+  });
+
+  it('re-reads after losing a concurrent registration race', async () => {
+    // The insert hit the conflict, but its snapshot predates the winner's row.
+    pool.query.mockResolvedValueOnce({rows: []}).mockResolvedValueOnce(stored(SECRET));
+    expect(await claimGuestKey('dfac-race', SECRET)).toBe('match');
+    expect(pool.query).toHaveBeenCalledTimes(2);
+    expect(pool.query.mock.calls[1][0]).toMatch(/^SELECT secret_hash FROM guest_keys WHERE dfac_id = \$1$/);
+    expect(pool.query.mock.calls[1][1]).toEqual(['dfac-race']);
   });
 
   it('remembers a match, so a reconnecting browser does not write again', async () => {
@@ -90,9 +99,9 @@ describe('claimGuestKey', () => {
     resetGuestKeyCache();
     process.env.GUEST_KEY_ENFORCE = '1';
     await claimGuestKey('dfac-1', SECRET);
-    expect(pool.query.mock.calls[1][1][2]).toBe(true);
+    expect(pool.query.mock.calls[2][1][2]).toBe(true);
 
-    const sql = pool.query.mock.calls[1][0] as string;
+    const sql = pool.query.mock.calls[2][0] as string;
     expect(sql).toContain('NOT EXISTS (SELECT 1 FROM game_players WHERE dfac_id = $1)');
     expect(sql).toContain('NOT EXISTS (SELECT 1 FROM firebase_history WHERE dfac_id = $1)');
   });

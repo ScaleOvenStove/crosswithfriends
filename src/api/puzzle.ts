@@ -89,7 +89,7 @@ export async function recordSolve(
     snapshot,
     dfacId,
     // Proves this browser holds dfacId; only guests' solves are checked on it.
-    dfacSecret: dfacId ? (getLocalSecret() ?? undefined) : undefined,
+    dfacSecret: dfacId ? ((await getLocalSecret()) ?? undefined) : undefined,
   };
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',

@@ -138,7 +138,8 @@ describe('SocketManager', () => {
       mockSocket.handshake.auth = {dfacId: 'dfac-hs-1', dfacSecret: 'a'.repeat(64)};
       new SocketManager(io).listen();
       await new Promise((r) => setImmediate(r));
-      expect(guestKeyCalls()).toHaveLength(1);
+      // The mock returns no rows, so the claim also re-reads (see claimGuestKey).
+      expect(guestKeyCalls()[0][0]).toContain('INSERT INTO guest_keys');
       expect(guestKeyCalls()[0][1][0]).toBe('dfac-hs-1');
     });
 
