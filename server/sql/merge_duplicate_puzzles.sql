@@ -145,6 +145,14 @@ SET pid = dm.canonical_pid
 FROM _dupe_map dm
 WHERE gs.pid = dm.dup_pid;
 
+-- B2. Update game_players. The status and game-list queries read pid from
+-- here, and its upserts keep an existing pid, so nothing else repairs it.
+\echo 'Updating game_players...'
+UPDATE game_players gp
+SET pid = dm.canonical_pid
+FROM _dupe_map dm
+WHERE gp.pid = dm.dup_pid;
+
 -- C. Update game_events create event payloads (json column, need cast)
 \echo 'Updating game_events payloads...'
 UPDATE game_events ge

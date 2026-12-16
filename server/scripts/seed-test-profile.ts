@@ -248,6 +248,15 @@ async function main() {
       [gid, DFAC_ID, ts, JSON.stringify({params: {cell: 0, value: 'A', pencil: false}})]
     );
 
+    // The profile reads player lists from game_players, which the server
+    // keeps up as events arrive; rows inserted directly need it written too.
+    await pool.query(
+      `INSERT INTO game_players (dfac_id, gid, pid, solved, last_activity)
+       VALUES ($1, $2, $3, false, $4)
+       ON CONFLICT (dfac_id, gid) DO NOTHING`,
+      [DFAC_ID, gid, pid, ts]
+    );
+
     gamesCreated += 1;
   }
 

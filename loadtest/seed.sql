@@ -29,6 +29,7 @@ BEGIN;
 -- ============================================================
 -- 0. CLEANUP previous load test data (order matters for FK constraints)
 -- ============================================================
+DELETE FROM game_players WHERE gid LIKE 'lt-%';
 DELETE FROM game_snapshots WHERE gid LIKE 'lt-%';
 DELETE FROM puzzle_solves WHERE gid LIKE 'lt-%';
 DELETE FROM game_events WHERE gid LIKE 'lt-%';
@@ -327,6 +328,40 @@ SELECT
 FROM generate_series(1, 1000) AS i;
 
 -- ============================================================
+-- 5b. GAME_PLAYERS, from the events and snapshots above
+-- ============================================================
+-- The server keeps game_players up to date as events arrive; rows inserted
+-- straight into game_events need the same rows, the way
+-- server/sql/backfill_game_players.sql makes them. Without this every
+-- seeded game is invisible to the status and in-progress queries, which
+-- read game_players only.
+INSERT INTO game_players (dfac_id, gid, pid, solved, last_activity)
+SELECT p.player, p.gid, COALESCE(ce.pid, gs.pid), gs.gid IS NOT NULL, p.last_ts
+FROM (
+  SELECT player, gid, MAX(ts) AS last_ts
+  FROM (
+    SELECT uid AS player, gid, ts FROM game_events WHERE gid LIKE 'lt-%'
+    UNION ALL
+    SELECT event_payload->'params'->>'id', gid, ts FROM game_events
+    WHERE gid LIKE 'lt-%' AND uid IS DISTINCT FROM (event_payload->'params'->>'id')
+  ) e
+  WHERE player IS NOT NULL AND player <> ''
+  GROUP BY player, gid
+) p
+LEFT JOIN LATERAL (
+  SELECT event_payload->'params'->>'pid' AS pid FROM game_events
+  WHERE gid = p.gid AND event_type = 'create' ORDER BY ts ASC LIMIT 1
+) ce ON true
+LEFT JOIN game_snapshots gs ON gs.gid = p.gid
+ON CONFLICT (dfac_id, gid) DO NOTHING;
+
+INSERT INTO game_players (dfac_id, gid, pid, solved, last_activity)
+SELECT k, gs.gid, gs.pid, true, gs.created_at AT TIME ZONE 'UTC'
+FROM game_snapshots gs, jsonb_object_keys(gs.snapshot->'users') k
+WHERE gs.gid LIKE 'lt-%'
+ON CONFLICT (dfac_id, gid) DO UPDATE SET solved = true;
+
+-- ============================================================
 -- 6. ANALYZE tables so the query planner has good stats
 -- ============================================================
 ANALYZE users;
@@ -334,6 +369,7 @@ ANALYZE puzzles;
 ANALYZE game_events;
 ANALYZE puzzle_solves;
 ANALYZE game_snapshots;
+ANALYZE game_players;
 
 COMMIT;
 

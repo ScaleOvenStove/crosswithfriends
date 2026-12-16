@@ -231,7 +231,28 @@ const SOLVED_COUNT_SQL = `
 
 // Category 2 delete re-checks that no snapshot or solve record appeared
 // between discovery and delete (e.g. the game was solved in that window).
+// The game's game_players rows go in the same statement: the status, game
+// list and in-progress queries read players from there, and would otherwise
+// keep listing a game that no longer exists. They are found by primary key
+// (dfac_id, gid) from the ids on the game's own events, which are exactly the
+// players an unsolved game has; game_players has no gid-leading index, so
+// filtering it by gid alone would scan the whole table once per batch. Both
+// deletes see the same snapshot, so the events are still there to read.
+// rowCount stays the events count.
 const ABANDONED_DELETE_SQL = `
+  WITH players AS (
+    DELETE FROM game_players gp
+    USING (
+      SELECT ge.uid AS player, ge.gid FROM game_events ge
+      WHERE ge.gid = ANY($1) AND ge.uid IS NOT NULL
+      UNION
+      SELECT ge.event_payload->'params'->>'id', ge.gid FROM game_events ge
+      WHERE ge.gid = ANY($1) AND ge.uid IS DISTINCT FROM (ge.event_payload->'params'->>'id')
+    ) p
+    WHERE gp.dfac_id = p.player AND gp.gid = p.gid
+      AND NOT EXISTS (SELECT 1 FROM game_snapshots gs WHERE gs.gid = gp.gid)
+      AND NOT EXISTS (SELECT 1 FROM puzzle_solves ps WHERE ps.gid = gp.gid)
+  )
   DELETE FROM game_events ge
   WHERE ge.gid = ANY($1)
     AND NOT EXISTS (SELECT 1 FROM game_snapshots gs WHERE gs.gid = ge.gid)

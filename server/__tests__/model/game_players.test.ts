@@ -38,9 +38,10 @@ describe('recordGamePlayer', () => {
     const [sql, params] = pool.query.mock.calls[0];
     expect(params).toEqual(['dfac-1', 'g1', TS]);
     expect(sql).toContain('ON CONFLICT (dfac_id, gid) DO UPDATE');
-    // last_activity only moves forward, and an existing row's solved is left alone
+    // last_activity only moves forward, and solved can only turn on: a later
+    // event repairs a markGamePlayersSolved write that failed, never undoes one
     expect(sql).toContain('GREATEST(game_players.last_activity, EXCLUDED.last_activity)');
-    expect(sql).not.toMatch(/DO UPDATE SET[\s\S]*solved\s*=/);
+    expect(sql).toContain('solved = game_players.solved OR EXCLUDED.solved');
   });
 
   it('takes pid from the create event, then the snapshot, and starts solved if a snapshot exists', async () => {

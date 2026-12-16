@@ -99,30 +99,18 @@ describe('getInProgressGames', () => {
     expect(sql).toContain('ORDER BY last_activity DESC\n         LIMIT 20');
   });
 
-  it('reads only gid and ts by uid, so the (uid, gid, ts) index can answer without the heap', async () => {
+  it('reads the player list from game_players, not from game_events', async () => {
     mockIdentity('dfac-abc');
     pool.query.mockResolvedValueOnce({rows: []});
 
     await getInProgressGames('user-123');
 
     const sql = lastSql();
-    expect(sql).toContain('SELECT gid, MAX(ts) AS ts FROM game_events WHERE uid = ANY($1) GROUP BY gid');
-    // No per-game probing: without its index that shape was far slower than
-    // the query it replaced, and slower with it for one-event-per-game users.
-    expect(sql).not.toContain('RECURSIVE');
-  });
-
-  it('narrows the params.id branch with the partial index predicate, verbatim', async () => {
-    mockIdentity('dfac-abc');
-    pool.query.mockResolvedValueOnce({rows: []});
-
-    await getInProgressGames('user-123');
-
-    const sql = lastSql();
-    expect(sql).toContain(
-      "WHERE (event_payload->'params'->>'id') = ANY($1)\n" +
-        "             AND uid IS DISTINCT FROM (event_payload->'params'->>'id')"
-    );
+    expect(sql).toContain('FROM game_players\n         WHERE dfac_id = ANY($1)');
+    // Unsolved only; a solved row drops out before the dismissal filter.
+    expect(sql).toContain('FROM gp_games WHERE NOT solved');
+    // Every keystroke is an event: no branch may read them.
+    expect(sql).not.toContain('game_events');
   });
 
   it('dedupes legacy firebase_history games against the games already found', async () => {
@@ -133,11 +121,7 @@ describe('getInProgressGames', () => {
 
     const sql = lastSql();
     expect(sql).toContain('WHERE fh.dfac_id = ANY($1) AND fh.solved = false');
-    expect(sql).toContain('NOT EXISTS (SELECT 1 FROM ge_games g WHERE g.gid = fh.gid)');
-    // game_events appears as a FROM target only in the two user-event branches
-    // and the create-event join — not in a per-legacy-row probe.
-    expect(sql.match(/FROM game_events/g)).toHaveLength(2);
-    expect(sql.match(/JOIN game_events/g)).toHaveLength(1);
+    expect(sql).toContain('NOT EXISTS (SELECT 1 FROM gp_games g WHERE g.gid = fh.gid)');
   });
 });
 
@@ -307,6 +291,13 @@ describe('backfillSolvesForDfacId', () => {
     mockClient.query.mockImplementation(async (sql: string) => (sql.includes('INSERT') ? {rowCount: 3} : {}));
     const result = await backfillSolvesForDfacId('user-1', 'dfac-abc');
     expect(result).toBe(3);
+  });
+
+  it("finds the dfac_id's games through game_players", async () => {
+    mockClient.query.mockResolvedValue({rowCount: 0});
+    await backfillSolvesForDfacId('user-1', 'dfac-abc');
+    expect(insertCall()[0]).toContain('AND ps.gid IN (SELECT gid FROM game_players WHERE dfac_id = $2)');
+    expect(insertCall()[0]).not.toContain('game_events');
   });
 
   it('passes userId and dfacId to the query', async () => {

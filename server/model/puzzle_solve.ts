@@ -249,74 +249,39 @@ export type InProgressGameItem = {
 // ---- In-progress games query ----
 
 /**
- * One row per gid the user took part in, with their latest activity in it.
- *
- * - The uid branch aggregates straight off game_events_uid_gid_ts_idx
- *   (uid, gid, ts): gid and ts are both in the index, so on a vacuumed table
- *   this is an index-only scan of the user's entries, already grouped by gid,
- *   with no heap rows read. It used to fetch every event the user ever wrote
- *   from the heap (every keystroke is an event) just to keep MAX(ts) per gid.
- *   Without the indexes
- *   (server/sql/alter_game_events_add_in_progress_indexes.sql) the planner
- *   falls back to game_events_uid_idx / game_events_payload_id_idx and the
- *   heap. That is the old plan plus one filter, measured at about 1.4x the
- *   old query's time — slower, but bounded, so the code does not have to
- *   wait for the migration.
- * - The params.id branch only has to add rows the uid branch cannot see:
- *   those whose uid differs from params.id. addGameEvent writes
- *   uid = params.id, so that is only old rows written before uid was
- *   populated, and game_events_payload_id_mismatch_idx (partial, on exactly
- *   this predicate) holds just those. A row with uid = params.id matching $1
- *   is already covered by the uid branch, so the extra predicate does not
- *   change the result. The predicate must stay textually identical to the
- *   index's WHERE clause for the planner to use it.
- * - The firebase_history branch asked game_events, per legacy row, whether
- *   the user has an event in that gid. ge_games is precisely the set of gids
- *   where they do, so it anti-joins against that instead.
- *
- * An earlier version walked the index one gid at a time with a recursive CTE
- * (one probe per game). That is faster only when a user has hundreds of events
- * per game; for a user with about one event per game it was several times
- * slower than the query it replaced, and catastrophic without the index.
+ * One row per unsolved gid the user took part in, with their latest activity
+ * in it. game_players holds one row per (dfac_id, gid), so the v2 branch is
+ * an index-only scan of the user's entries instead of a read of every event
+ * they ever wrote (every keystroke is an event). The firebase_history branch
+ * adds legacy games the user has no v2 row for.
  */
-const IN_PROGRESS_CANDIDATES_SQL = `WITH ge_games AS (
-         SELECT gid, MAX(ts) AS last_ts
-         FROM (
-           SELECT gid, MAX(ts) AS ts FROM game_events WHERE uid = ANY($1) GROUP BY gid
-           UNION ALL
-           SELECT gid, ts FROM game_events
-           WHERE (event_payload->'params'->>'id') = ANY($1)
-             AND uid IS DISTINCT FROM (event_payload->'params'->>'id')
-         ) user_events
+const IN_PROGRESS_CANDIDATES_SQL = `WITH gp_games AS (
+         SELECT gid, MAX(last_activity) AS last_ts, bool_or(solved) AS solved, MAX(pid) AS pid
+         FROM game_players
+         WHERE dfac_id = ANY($1)
          GROUP BY gid
        ),
        candidate_games AS (
-         SELECT gid, MAX(ts) AS last_activity
-         FROM (
-           SELECT gid, last_ts AS ts FROM ge_games
-           UNION ALL
-           -- Legacy unsolved games from firebase_history not already in game_events
-           SELECT fh.gid, to_timestamp(fh.activity_time / 1000) AS ts
-           FROM firebase_history fh
-           WHERE fh.dfac_id = ANY($1) AND fh.solved = false
-             AND NOT EXISTS (SELECT 1 FROM ge_games g WHERE g.gid = fh.gid)
-         ) all_games
-         GROUP BY gid
+         SELECT gid, last_ts AS last_activity, pid FROM gp_games WHERE NOT solved
+         UNION ALL
+         -- Legacy unsolved games from firebase_history not already in game_players
+         SELECT fh.gid, MAX(to_timestamp(fh.activity_time / 1000)) AS last_activity, MAX(fh.pid::text) AS pid
+         FROM firebase_history fh
+         WHERE fh.dfac_id = ANY($1) AND fh.solved = false
+           AND NOT EXISTS (SELECT 1 FROM gp_games g WHERE g.gid = fh.gid)
+         GROUP BY fh.gid
        )`;
 
-// - Exclude solved games via NOT EXISTS on game_snapshots (PK lookup)
+// - Exclude solved games via NOT EXISTS on game_snapshots (PK lookup), in
+//   case a row's solved flag has not caught up yet
 // - Exclude user-dismissed games via NOT EXISTS on game_dismissals
-// - Join create event for pid, join puzzles for title and size
+// - Join puzzles for title and size
 const IN_PROGRESS_TAIL_SQL = `,
        user_games AS (
-         -- Filter AFTER collapsing to one row per gid. Both predicates depend
-         -- only on gid, so a game either passes for all its events or none —
-         -- but applied inside candidate_games they ran once per event row, and
-         -- a heavy user has tens of thousands of those (every keystroke is an
-         -- event). Grouping first turns O(events) index probes into O(games).
-         SELECT gid, last_activity
+         SELECT gid, last_activity, pid
          FROM candidate_games cg
-         WHERE NOT EXISTS (
+         WHERE cg.pid IS NOT NULL
+         AND NOT EXISTS (
            SELECT 1 FROM game_snapshots gs WHERE gs.gid = cg.gid
          )
          AND NOT EXISTS (
@@ -327,26 +292,15 @@ const IN_PROGRESS_TAIL_SQL = `,
        )
        SELECT
          ug.gid,
-         COALESCE(ce.event_payload->'params'->>'pid', fh.pid::text) AS pid,
-         COALESCE(p.title_override, p.title_raw, p2.title_override, p2.title_raw, 'Untitled') AS title,
-         CASE WHEN COALESCE(p.title_override, p2.title_override) IS NOT NULL THEN COALESCE(p.title_raw, p2.title_raw) END AS original_title,
-         COALESCE(p.author_override, p.author_raw, p2.author_override, p2.author_raw) AS author,
-         CASE WHEN COALESCE(p.author_override, p2.author_override) IS NOT NULL THEN COALESCE(p.author_raw, p2.author_raw) END AS original_author,
-         COALESCE(
-           GREATEST(p.grid_rows, p.grid_cols)::text
-             || 'x' ||
-           LEAST(p.grid_rows, p.grid_cols)::text,
-           GREATEST(p2.grid_rows, p2.grid_cols)::text
-             || 'x' ||
-           LEAST(p2.grid_rows, p2.grid_cols)::text
-         ) AS size,
+         ug.pid,
+         COALESCE(p.title_override, p.title_raw, 'Untitled') AS title,
+         CASE WHEN p.title_override IS NOT NULL THEN p.title_raw END AS original_title,
+         COALESCE(p.author_override, p.author_raw) AS author,
+         CASE WHEN p.author_override IS NOT NULL THEN p.author_raw END AS original_author,
+         GREATEST(p.grid_rows, p.grid_cols)::text || 'x' || LEAST(p.grid_rows, p.grid_cols)::text AS size,
          ug.last_activity
        FROM user_games ug
-       LEFT JOIN game_events ce ON ce.gid = ug.gid AND ce.event_type = 'create'
-       LEFT JOIN puzzles p ON p.pid = (ce.event_payload->'params'->>'pid')
-       LEFT JOIN firebase_history fh ON fh.gid = ug.gid AND fh.dfac_id = ANY($1)
-       LEFT JOIN puzzles p2 ON p2.pid = fh.pid::text
-       WHERE COALESCE(ce.event_payload->'params'->>'pid', fh.pid::text) IS NOT NULL
+       LEFT JOIN puzzles p ON p.pid = ug.pid
        ORDER BY ug.last_activity DESC`;
 
 export async function getInProgressGames(userId: string): Promise<InProgressGameItem[]> {
@@ -378,12 +332,13 @@ export async function getInProgressGames(userId: string): Promise<InProgressGame
 }
 
 /**
- * Statement timeout for the backfill. It scans every game_events row the
- * dfac_id ever wrote, which for a long-time player runs past the main pool's
- * 30s limit (Sentry NODE-EXPRESS-Q). It runs on readPool so a slow backfill
- * can only hold a heavy-read connection, never one the gameplay write path
- * needs. The link-identity route throttles it to once per user and dfac_id
- * a day, which is what makes the longer timeout affordable.
+ * Statement timeout for the backfill. It used to scan every game_events row
+ * the dfac_id ever wrote, which for a long-time player ran past the main
+ * pool's 30s limit (Sentry NODE-EXPRESS-Q); it now reads the dfac_id's
+ * game_players rows, but keeps the margin. It runs on readPool so a slow
+ * backfill can only hold a heavy-read connection, never one the gameplay
+ * write path needs. The link-identity route throttles it to once per user
+ * and dfac_id a day.
  */
 export const BACKFILL_STATEMENT_TIMEOUT_MS = 60000;
 
@@ -399,11 +354,7 @@ export async function backfillSolvesForDfacId(userId: string, dfacId: string): P
        SELECT ps.pid, ps.gid, ps.solved_time, ps.time_taken_to_solve, $1, ps.player_count
        FROM puzzle_solves ps
        WHERE ps.user_id IS NULL
-         AND ps.gid IN (
-           SELECT gid FROM game_events WHERE uid = $2
-           UNION
-           SELECT gid FROM game_events WHERE event_payload->'params'->>'id' = $2
-         )
+         AND ps.gid IN (SELECT gid FROM game_players WHERE dfac_id = $2)
        ON CONFLICT DO NOTHING`,
       [userId, dfacId]
     );
