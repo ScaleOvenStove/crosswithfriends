@@ -212,10 +212,10 @@ describe('owner-only moderation routes — authorization', () => {
     expect(mockLockGame).toHaveBeenCalledWith('g1', {userId: OWNER_USER, dfacId: null});
   });
 
-  it('accepts the owner identified only by a linked dfac_id', async () => {
+  it("refuses an account that has only linked the guest creator's dfac_id", async () => {
     // Guest-created game: the create event carries a dfacId but no userId.
-    // The caller signed in later and linked that dfac to their account, so
-    // ownership has to resolve through getDfacIdsForUser, not the token.
+    // /auth/link-identity links any dfac_id it is sent, and the creator's is
+    // visible to every co-player, so a linked dfac_id proves nothing.
     mockGetGameOwner.mockResolvedValue({dfacId: OWNER_DFAC});
     mockGetDfacIdsForUser.mockResolvedValue([OWNER_DFAC, 'dfac-second-device']);
     mockIo = fakeIo();
@@ -224,8 +224,8 @@ describe('owner-only moderation routes — authorization', () => {
       .post('/game/g1/lock')
       .set('Authorization', `Bearer ${tokenFor(OTHER_USER)}`);
 
-    expect(res.status).toBe(204);
-    expect(mockLockGame).toHaveBeenCalledWith('g1', {userId: OTHER_USER, dfacId: OWNER_DFAC});
+    expect(res.status).toBe(403);
+    expect(mockLockGame).not.toHaveBeenCalled();
   });
 
   it.each(OWNER_ONLY_ROUTES)(
@@ -497,9 +497,9 @@ describe('GET /game/:gid/moderation', () => {
     expect(res.body.isOwner).toBe(true);
   });
 
-  it('resolves isOwner across devices via the caller’s linked dfac ids', async () => {
-    // The client-side check only knows this device's dfac_id and would answer
-    // false here; the server knows every dfac linked to the account.
+  it("reports isOwner false to an account that has only linked the guest creator's dfac_id", async () => {
+    // A linked dfac_id proves nothing (anyone can link a co-player's), so it
+    // no longer makes the account an owner, here or on the owner-only routes.
     mockGetGameOwner.mockResolvedValue({dfacId: OWNER_DFAC});
     mockGetDfacIdsForUser.mockResolvedValue([OWNER_DFAC]);
 
@@ -507,7 +507,7 @@ describe('GET /game/:gid/moderation', () => {
       .get('/game/g1/moderation')
       .set('Authorization', `Bearer ${tokenFor(OTHER_USER)}`);
 
-    expect(res.body.isOwner).toBe(true);
+    expect(res.body.isOwner).toBe(false);
   });
 
   // Sentry JAVASCRIPT-REACT-5A: a cached/revalidated copy reached Firefox

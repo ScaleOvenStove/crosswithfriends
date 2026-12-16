@@ -110,8 +110,11 @@ describe('isOwner', () => {
     expect(isOwner({userId: 'u1'}, {userId: 'u1', dfacIds: []})).toBe(true);
   });
 
-  it('matches on any dfac_id in the caller list', () => {
-    expect(isOwner({dfacId: 'd2'}, {userId: 'u1', dfacIds: ['d1', 'd2']})).toBe(true);
+  // Linking a dfac_id needs no proof of holding it, and a guest's dfac_id is
+  // visible to every co-player, so a linked dfac_id must not confer ownership.
+  it('does not match on a linked dfac_id', () => {
+    expect(isOwner({dfacId: 'd2'}, {userId: 'u1', dfacIds: ['d1', 'd2']})).toBe(false);
+    expect(isOwner({userId: 'u9', dfacId: 'd2'}, {userId: 'u1', dfacIds: ['d2']})).toBe(false);
   });
 
   it('returns false on mismatch', () => {
