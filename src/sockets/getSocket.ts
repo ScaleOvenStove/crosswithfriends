@@ -1,6 +1,6 @@
 import {io, Socket} from 'socket.io-client';
 import {SOCKET_HOST} from '../api/constants';
-import getLocalId from '../localAuth';
+import getLocalId, {getLocalSecret} from '../localAuth';
 
 let websocketPromise: Promise<Socket> | undefined;
 let currentAuthToken: string | null = null;
@@ -41,6 +41,8 @@ function buildAuth(): Record<string, string> {
   if (currentAuthToken) auth.token = currentAuthToken;
   const dfacId = getLocalId();
   if (dfacId) auth.dfacId = dfacId;
+  const dfacSecret = getLocalSecret();
+  if (dfacId && dfacSecret) auth.dfacSecret = dfacSecret;
   return auth;
 }
 

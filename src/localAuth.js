@@ -30,4 +30,45 @@ function getLocalId() {
   return cachedId;
 }
 
+/**
+ * A random secret kept next to the dfac-id, proving to the server that this
+ * browser holds that id. The id itself is public: it is the player id on every
+ * game event, so every co-player sees it. The secret goes only to our own API
+ * (the socket handshake, /auth/link-identity, /record_solve) and never into a
+ * game event. The server stores a hash of the first secret it sees for an id
+ * and from then on accepts only that one.
+ *
+ * null when storage is blocked: such a browser has a throwaway id anyway.
+ */
+const secretKey = 'dfac-secret';
+const SECRET_RE = /^[0-9a-f]{64}$/;
+let cachedSecret;
+
+function genSecret() {
+  const bytes = new Uint8Array(32);
+  window.crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export function getLocalSecret() {
+  if (cachedSecret !== undefined) return cachedSecret;
+  if (getLocalId().startsWith('anon')) {
+    cachedSecret = null;
+    return cachedSecret;
+  }
+  const stored = getStoredItem(secretKey);
+  if (stored && SECRET_RE.test(stored)) {
+    cachedSecret = stored;
+    return cachedSecret;
+  }
+  let secret = null;
+  try {
+    secret = genSecret();
+  } catch {
+    secret = null;
+  }
+  cachedSecret = secret && setStoredItem(secretKey, secret) ? secret : null;
+  return cachedSecret;
+}
+
 export default getLocalId;

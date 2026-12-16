@@ -216,6 +216,8 @@ export interface RecordSolveRequest {
   // The caller's local dfac id, so the server can verify (for guest/anonymous
   // solves) that they actually played this game before recording the solve.
   dfacId?: string;
+  // Proves the caller holds dfacId (see getLocalSecret in src/localAuth.js).
+  dfacSecret?: string;
 }
 
 export interface RecordSolveResponse {}

@@ -2,7 +2,7 @@ import {io} from 'socket.io-client';
 
 vi.mock('socket.io-client', () => ({io: vi.fn()}));
 vi.mock('../../api/constants', () => ({SOCKET_HOST: 'http://socket.test'}));
-vi.mock('../../localAuth', () => ({default: () => 'dfac-1'}));
+vi.mock('../../localAuth', () => ({default: () => 'dfac-1', getLocalSecret: () => 'f'.repeat(64)}));
 
 type Handler = (data?: unknown) => void;
 type FakeSocket = {
@@ -94,7 +94,7 @@ describe('getSocket auth', () => {
     await vi.runAllTimersAsync();
 
     expect(io).toHaveBeenCalledTimes(1);
-    expect(socket.auth).toEqual({token: jwt('u1'), dfacId: 'dfac-1'});
+    expect(socket.auth).toEqual({token: jwt('u1'), dfacId: 'dfac-1', dfacSecret: 'f'.repeat(64)});
     expect(socket.disconnect).not.toHaveBeenCalled();
   });
 
@@ -103,7 +103,7 @@ describe('getSocket auth', () => {
     const pending = mod.getSocket();
     await vi.advanceTimersByTimeAsync(mod.AUTH_READY_TIMEOUT_MS);
     await pending;
-    expect(socket.auth).toEqual({dfacId: 'dfac-1'});
+    expect(socket.auth).toEqual({dfacId: 'dfac-1', dfacSecret: 'f'.repeat(64)});
   });
 
   it('restarts an in-flight reconnect when a refreshed token arrives before its handshake finishes', async () => {

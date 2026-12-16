@@ -129,6 +129,45 @@ describe('SocketManager', () => {
     });
   });
 
+  describe('guest key registration on handshake', () => {
+    const guestKeyCalls = () =>
+      pool.query.mock.calls.filter(([sql]: [string]) => String(sql).includes('guest_keys'));
+
+    it('registers the browser secret for the claimed guest id', async () => {
+      const {io, mockSocket} = createMockIo();
+      mockSocket.handshake.auth = {dfacId: 'dfac-hs-1', dfacSecret: 'a'.repeat(64)};
+      new SocketManager(io).listen();
+      await new Promise((r) => setImmediate(r));
+      expect(guestKeyCalls()).toHaveLength(1);
+      expect(guestKeyCalls()[0][1][0]).toBe('dfac-hs-1');
+    });
+
+    it('does not touch guest_keys when the client sends no secret', async () => {
+      const {io, mockSocket} = createMockIo();
+      mockSocket.handshake.auth = {dfacId: 'dfac-hs-2'};
+      new SocketManager(io).listen();
+      await new Promise((r) => setImmediate(r));
+      expect(guestKeyCalls()).toHaveLength(0);
+    });
+
+    it('reports a registration failure without failing the connection', async () => {
+      pool.query.mockImplementation((sql: string) =>
+        String(sql).includes('guest_keys')
+          ? Promise.reject(new Error('db down'))
+          : Promise.resolve({rows: []})
+      );
+      const {io, mockSocket} = createMockIo();
+      mockSocket.handshake.auth = {dfacId: 'dfac-hs-3', dfacSecret: 'b'.repeat(64)};
+      new SocketManager(io).listen();
+      await new Promise((r) => setImmediate(r));
+      expect(mockSocket.data.dfacId).toBe('dfac-hs-3');
+      expect(Sentry.captureException).toHaveBeenCalledWith(
+        expect.any(Error),
+        expect.objectContaining({extra: {note: 'guest key (handshake)'}})
+      );
+    });
+  });
+
   describe('game_event socket handler', () => {
     it('rejects events with missing event object', async () => {
       const consoleSpy = jest.spyOn(console, 'error').mockImplementation();
