@@ -1,4 +1,5 @@
 import {pool} from './pool';
+import {markGamePlayersSolved} from './game_players';
 
 export async function saveGameSnapshot(
   gid: string,
@@ -12,6 +13,9 @@ export async function saveGameSnapshot(
      ON CONFLICT (gid) DO UPDATE SET snapshot = $3, replay_retained = game_snapshots.replay_retained OR $4`,
     [gid, pid, JSON.stringify(snapshot), replayRetained]
   );
+  // A saved snapshot is what makes a game solved; mirror it onto every
+  // player's game_players row. Best-effort: it never fails the save.
+  await markGamePlayersSolved(gid, pid);
 }
 
 export async function getGameSnapshot(
