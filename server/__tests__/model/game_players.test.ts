@@ -93,7 +93,9 @@ describe('markGamePlayersSolved', () => {
     await markGamePlayersSolved('g1', 'p1');
     const [sql, params] = pool.query.mock.calls[0];
     expect(params).toEqual(['g1', 'p1']);
-    expect(sql).toMatch(/FROM game_events\s+WHERE gid = \$1/);
+    expect(sql).toMatch(/SELECT uid AS player, ts FROM game_events WHERE gid = \$1/);
+    // Players recorded only in params.id (old events) are marked too
+    expect(sql).toContain("uid IS DISTINCT FROM (event_payload->'params'->>'id')");
     expect(sql).not.toContain('snapshot');
     expect(sql).toMatch(/DO UPDATE SET\s+solved = true/);
   });

@@ -97,10 +97,19 @@ export async function markGamePlayersSolved(gid: string, pid: string): Promise<v
   try {
     await pool.query(
       `INSERT INTO game_players (dfac_id, gid, pid, solved, last_activity)
-       SELECT uid, $1, $2, true, MAX(ts)
-       FROM game_events
-       WHERE gid = $1 AND uid IS NOT NULL AND uid <> '' AND length(uid) <= ${MAX_DFAC_ID_LENGTH}
-       GROUP BY uid
+       SELECT player, $1, $2, true, MAX(ts)
+       FROM (
+         SELECT uid AS player, ts FROM game_events WHERE gid = $1
+         UNION ALL
+         -- Old events carry the player only in params.id (written before uid
+         -- was populated). The backfill gives those players rows too, so the
+         -- solve has to reach them.
+         SELECT event_payload->'params'->>'id', ts FROM game_events
+         WHERE gid = $1 AND uid IS DISTINCT FROM (event_payload->'params'->>'id')
+       ) players
+       WHERE player IS NOT NULL AND player <> '' AND length(player) <= ${MAX_DFAC_ID_LENGTH}
+         AND ts IS NOT NULL
+       GROUP BY player
        ON CONFLICT (dfac_id, gid) DO UPDATE SET
          solved = true,
          pid = COALESCE(game_players.pid, EXCLUDED.pid)`,
