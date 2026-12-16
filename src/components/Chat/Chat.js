@@ -52,19 +52,17 @@ export default class Chat extends Component {
   }
 
   get isOwner() {
-    // Prefer the unified flag computed by pages/Game.js — it covers the
-    // cross-device case (signed-in user whose local dfac doesn't match
-    // creator.dfacId but is linked to their account). Fall back to local
-    // same-device matching for callsites that don't pass the prop
-    // (Fencing.tsx, Replay.js) so owners there don't lose their kick/
-    // unkick controls and OwnerControls.
+    // Prefer the flag the server computed (pages/Game.js passes it). Fall back
+    // to matching the signed-in account for callsites that don't pass the
+    // prop (Fencing.tsx, Replay.js) so owners there keep their kick/unkick
+    // controls and OwnerControls. Only the creating account owns a game: a
+    // guest creator's dfac id is visible to every player, so the server no
+    // longer accepts it as proof of ownership, and neither does this.
     if (this.props.isOwner) return true;
     const creator = this.props.game?.creator;
     if (!creator) return false;
     const userId = this.context?.user?.id;
-    if (creator.userId && userId && creator.userId === userId) return true;
-    if (creator.dfacId && this.props.id && creator.dfacId === this.props.id) return true;
-    return false;
+    return !!(creator.userId && userId && creator.userId === userId);
   }
 
   // Moderation endpoints require auth (the server rejects dfac-only

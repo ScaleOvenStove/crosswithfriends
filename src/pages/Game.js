@@ -352,12 +352,13 @@ export class Game extends Component {
     return this.historyWrapper.getSnapshot();
   }
 
-  // Unified ownership check that covers all three cases moderation gates on:
+  // Ownership check moderation gates on, matching the server's isOwner: only
+  // the account that created the game owns it.
   // - server-resolved (cross-device: same account, different dfac id)
   // - signed-in user id matches creator.userId on the same device
-  // - guest dfac id matches creator.dfacId on the same device
-  // The Toolbar/Chat both consume this, so a guest-owner-on-same-device
-  // doesn't get their own actions gated by the restrictions UI.
+  // A matching guest dfac id is deliberately not enough: the id is public,
+  // and the server refuses every moderation request made on its strength.
+  // The Toolbar/Chat both consume this.
   // Safe to call from any render path that already requires
   // historyWrapper.ready (renderGame / renderChat both gate on it).
   get isOwner() {
@@ -366,7 +367,6 @@ export class Game extends Component {
     if (!creator) return false;
     const userId = this.context?.user?.id;
     if (creator.userId && userId && creator.userId === userId) return true;
-    if (creator.dfacId && this.userId && creator.dfacId === this.userId) return true;
     return false;
   }
 

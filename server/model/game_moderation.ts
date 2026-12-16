@@ -159,14 +159,25 @@ export async function getGameOwner(gid: string): Promise<GameCreator | null> {
   return state.owner;
 }
 
+/**
+ * Whether caller owns the game. Only the account that created it does.
+ *
+ * A game created by a guest is stamped with the guest's dfac_id, and this
+ * used to accept any account with that dfac_id linked. But /auth/link-identity
+ * links whatever dfac_id the caller sends, and a guest's dfac_id is visible to
+ * every co-player (it is on their events and in /moderation.owner), so any
+ * signed-in user could link a guest's id and lock or kick in every game that
+ * guest created. Until linking requires proof that the caller holds the id,
+ * games created by a guest have no owner who can moderate them, like games
+ * created before ownership was recorded. `dfacIds` is accepted and ignored so
+ * callers stay unchanged.
+ */
 export function isOwner(
   owner: GameCreator | null,
   caller: {userId?: string | null; dfacIds?: string[]}
 ): boolean {
   if (!owner) return false;
-  if (owner.userId && caller.userId && owner.userId === caller.userId) return true;
-  if (owner.dfacId && caller.dfacIds && caller.dfacIds.includes(owner.dfacId)) return true;
-  return false;
+  return !!owner.userId && !!caller.userId && owner.userId === caller.userId;
 }
 
 export async function addGameBan(
