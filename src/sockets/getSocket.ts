@@ -138,6 +138,13 @@ export const getSocket = () => {
       socket.io.on('open', bindEngineListeners);
       socket.on('disconnect', () => {
         (window as any).connectionStatus = undefined;
+        // No live connection, so no confirmed identity. The automatic
+        // reconnect may already be handshaking with the token it had when the
+        // connection dropped; a token that arrives meanwhile must restart that
+        // handshake rather than be judged against the dead connection's
+        // identity, or an expired token could connect as a guest while a
+        // fresh one for the same account sits unused.
+        handshakeUserId = undefined;
       });
 
       console.log('Connecting to', SOCKET_HOST);

@@ -106,6 +106,25 @@ describe('getSocket auth', () => {
     expect(socket.auth).toEqual({dfacId: 'dfac-1'});
   });
 
+  it('restarts an in-flight reconnect when a refreshed token arrives before its handshake finishes', async () => {
+    const mod = await load();
+    await connectedAs(mod, jwt('u1', 1));
+
+    // The connection drops; socket.io starts reconnecting with the token it
+    // has, which the server will now reject as expired.
+    socket.emit('disconnect');
+    serverAccepts = null;
+    // The refresh for the same account lands before that handshake completes.
+    mod.setSocketAuthToken(jwt('u1', 2));
+    serverAccepts = 'token';
+    await vi.runAllTimersAsync();
+
+    // The pending handshake is restarted with the fresh token instead of
+    // being left to connect as a guest.
+    expect(socket.connect).toHaveBeenCalledTimes(1);
+    expect(socket.auth.token).toBe(jwt('u1', 2));
+  });
+
   it('keeps the connection on a token refresh for the same user, but uses the new token next time', async () => {
     const mod = await load();
     await connectedAs(mod, jwt('u1', 1));
