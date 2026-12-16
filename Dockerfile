@@ -1,4 +1,5 @@
-FROM node:22.23.4-slim
+# Docker Hub's official image via its ECR Public mirror (see docker-publish.yml).
+FROM public.ecr.aws/docker/library/node:22.23.4-slim
 
 WORKDIR /app
 

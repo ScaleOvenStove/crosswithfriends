@@ -100,6 +100,11 @@ class SocketManager {
     });
 
     this.io.on('connection', (socket) => {
+      // Tell the client which account this handshake was accepted as (null for
+      // a guest, including a rejected or expired token). The client decides
+      // whether a new token needs a reconnect from this, not from its own
+      // reading of the token, which can't know what verifyAccessToken did.
+      socket.emit('identity', {userId: socket.data.authUser?.userId ?? null});
       // Rate-limiting middleware: drop packets if client sends >50 messages/sec
       socket.use(([_event, ...args], next) => {
         if (process.env.DISABLE_RATE_LIMITS === 'true' || process.env.NODE_ENV === 'test') {
