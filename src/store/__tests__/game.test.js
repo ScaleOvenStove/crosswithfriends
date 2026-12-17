@@ -221,6 +221,38 @@ describe('flushOfflineQueue', () => {
     emitAsyncWithTimeout.mockImplementation(() => Promise.resolve());
   });
 
+  it('drops an event the server rejects as invalid instead of retrying it forever', async () => {
+    const game = makeGame();
+    await game.connectToWebsocket();
+    const rejected = vi.fn();
+    game.on('eventRejected', rejected);
+
+    localStorage.setItem(
+      'offline_queue_test-123',
+      JSON.stringify([
+        {id: 'bad', type: 'updateCell', timestamp: 1},
+        {id: 'e2', type: 'updateCell', timestamp: 2},
+      ])
+    );
+    emitAsyncWithTimeout.mockImplementation((_socket, _timeout, name, message) =>
+      Promise.resolve(
+        name === 'game_event' && message.event.id === 'bad' ? {error: 'invalid event'} : undefined
+      )
+    );
+
+    mockSocket.connected = true;
+    await game.flushOfflineQueue();
+
+    expect(localStorage.getItem('offline_queue_test-123')).toBeNull();
+    expect(rejected).toHaveBeenCalledWith(expect.objectContaining({reason: 'invalid event'}));
+    const sentIds = emitAsyncWithTimeout.mock.calls
+      .filter((c) => c[2] === 'game_event')
+      .map((c) => c[3].event.id);
+    expect(sentIds).toEqual(['bad', 'e2']);
+
+    emitAsyncWithTimeout.mockImplementation(() => Promise.resolve());
+  });
+
   it('does nothing when queue is empty', async () => {
     const game = makeGame();
     await game.connectToWebsocket();

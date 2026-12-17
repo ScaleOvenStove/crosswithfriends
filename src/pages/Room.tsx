@@ -9,6 +9,7 @@ import {RoomEvent, SetGameRoomEvent, UserPingRoomEvent} from '../shared/roomEven
 import {useSocket} from '../sockets/useSocket';
 import {initialRoomState, roomReducer} from '../lib/reducers/room';
 import {emitAsync} from '../sockets/emitAsync';
+import {sendRoomEvent} from '../sockets/sendRoomEvent';
 import './css/room.css';
 
 const ACTIVE_SECONDS_TIMEOUT = 60;
@@ -29,11 +30,18 @@ function subscribeToRoomEvents(
     setEvents(allEvents);
     connected = true;
   }
+  // The server forgets room membership when the connection drops, and only
+  // members may send room events, so rejoin on every reconnect.
+  function rejoin() {
+    if (socket && connected) emitAsync(socket, 'join_room', rid);
+  }
   function unsubscribe() {
     if (!socket) return;
     console.log('unsubscribing from room events...');
+    socket.off('connect', rejoin);
     emitAsync(socket, 'leave_room', rid);
   }
+  socket?.on('connect', rejoin);
   const syncPromise = joinAndSync();
 
   return {syncPromise, unsubscribe};
@@ -65,15 +73,13 @@ const Room: React.FC = () => {
 
   async function sendUserPing() {
     if (socket) {
-      const event = UserPingRoomEvent();
-      emitAsync(socket, 'room_event', {rid, event});
+      sendRoomEvent(socket, rid, UserPingRoomEvent());
     }
   }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   async function setGame(gid: string) {
     if (socket) {
-      const event = SetGameRoomEvent(gid);
-      emitAsync(socket, 'room_event', {rid, event});
+      sendRoomEvent(socket, rid, SetGameRoomEvent(gid));
     }
   }
   useUpdateEffect(() => {

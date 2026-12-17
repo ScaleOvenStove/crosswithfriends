@@ -17,6 +17,7 @@ import {
 } from './model/game_moderation';
 import {getDfacIdsForUser} from './model/user';
 import {claimGuestKey} from './model/guest_keys';
+import {validateGameEvent, validateRoomEvent} from './eventValidation';
 
 // Event types that are broadcast to connected clients but NOT persisted to the database.
 // updateCursor and addPing are high-frequency and only meaningful in real-time.
@@ -326,6 +327,12 @@ class SocketManager {
             if (typeof ack === 'function') ack({error: 'create not allowed over socket'});
             return;
           }
+          const invalid = validateGameEvent(event);
+          if (invalid) {
+            console.warn(`[Socket] rejected game_event (${invalid}) type=${String(event.type).slice(0, 40)}`);
+            if (typeof ack === 'function') ack({error: 'invalid event'});
+            return;
+          }
           // Banned identities can't send events of any kind. Includes
           // ephemeral cursor/ping — a kicked user shouldn't keep showing up
           // in the live presence view.
@@ -467,9 +474,21 @@ class SocketManager {
             if (typeof ack === 'function') ack({error: 'invalid rid'});
             return;
           }
-          if (typeof event.timestamp !== 'number') {
-            event.timestamp = Date.now();
+          const invalid = validateRoomEvent(event);
+          if (invalid) {
+            console.warn(`[Socket] rejected room_event (${invalid}) type=${String(event.type).slice(0, 40)}`);
+            if (typeof ack === 'function') ack({error: 'invalid event'});
+            return;
           }
+          // Same rule as game_event: only a socket that joined the room may
+          // write to it, so its events reach the people it can see.
+          if (!socket.rooms.has(`room-${message.rid}`)) {
+            if (typeof ack === 'function') ack({error: 'not in room'});
+            return;
+          }
+          // Server time, as for game events: a client's clock is not ours to
+          // store (prod had room events stamped hours in the future).
+          event.timestamp = Date.now();
           await this.addRoomEvent(message.rid, event);
           if (typeof ack === 'function') ack();
         } catch (err) {

@@ -576,7 +576,7 @@ describe('SocketManager', () => {
 
         const ack = jest.fn();
         await socketHandlers['game_event'](
-          {gid: 'r1', event: {type: 'reveal', timestamp: 1000, params: {scope: 'puzzle'}}},
+          {gid: 'r1', event: {type: 'reveal', timestamp: 1000, params: {scope: [{r: 0, c: 0}]}}},
           ack
         );
 
@@ -598,7 +598,7 @@ describe('SocketManager', () => {
 
         const ack = jest.fn();
         await socketHandlers['game_event'](
-          {gid: 'r2', event: {type: 'reveal', timestamp: 1000, params: {scope: 'puzzle'}}},
+          {gid: 'r2', event: {type: 'reveal', timestamp: 1000, params: {scope: [{r: 0, c: 0}]}}},
           ack
         );
 
@@ -617,7 +617,7 @@ describe('SocketManager', () => {
 
         const ack = jest.fn();
         await socketHandlers['game_event'](
-          {gid: 'r3', event: {type: 'check', timestamp: 1000, params: {scope: 'square'}}},
+          {gid: 'r3', event: {type: 'check', timestamp: 1000, params: {scope: [{r: 0, c: 0}]}}},
           ack
         );
 
@@ -639,7 +639,7 @@ describe('SocketManager', () => {
 
         const ack = jest.fn();
         await socketHandlers['game_event'](
-          {gid: 'r4', event: {type: 'reveal', timestamp: 1000, params: {scope: 'square'}}},
+          {gid: 'r4', event: {type: 'reveal', timestamp: 1000, params: {scope: [{r: 0, c: 0}]}}},
           ack
         );
 
@@ -841,6 +841,41 @@ describe('SocketManager', () => {
     });
   });
 
+  describe('game_event shape validation', () => {
+    it.each([
+      ['an unknown type', {type: 'nonExistentAction', timestamp: 1, params: {}}],
+      ['a prototype-named type', {type: 'constructor', timestamp: 1, params: {}}],
+      ['params that are not an object', {type: 'updateCell', timestamp: 1, params: 'x'}],
+      [
+        'a cell with a non-integer row',
+        {type: 'updateCell', timestamp: 1, params: {id: 'p1', cell: {r: '__proto__', c: 0}}},
+      ],
+      ['a non-string player id', {type: 'updateCell', timestamp: 1, params: {id: {}, cell: {r: 0, c: 0}}}],
+      ['a scope that is not a list of cells', {type: 'check', timestamp: 1, params: {scope: [{r: 0}]}}],
+      ['an oversized payload', {type: 'chat', timestamp: 1, params: {text: 'x'.repeat(300 * 1024)}}],
+    ])('rejects %s as a terminal invalid event, before any database work', async (_label, event) => {
+      const warn = jest.spyOn(console, 'warn').mockImplementation();
+      const {io, socketHandlers, emitFn} = createMockIo();
+      new SocketManager(io).listen();
+
+      const ack = jest.fn();
+      await socketHandlers['game_event']({gid: 'g1', event}, ack);
+
+      expect(ack).toHaveBeenCalledWith({error: 'invalid event'});
+      expect(pool.query).not.toHaveBeenCalled();
+      expect(emitFn).not.toHaveBeenCalled();
+      warn.mockRestore();
+    });
+
+    it('still answers a socket create with its own error', async () => {
+      const {io, socketHandlers} = createMockIo();
+      new SocketManager(io).listen();
+      const ack = jest.fn();
+      await socketHandlers['game_event']({gid: 'g1', event: {type: 'create', timestamp: 1, params: {}}}, ack);
+      expect(ack).toHaveBeenCalledWith({error: 'create not allowed over socket'});
+    });
+  });
+
   describe('room_event socket handler', () => {
     it('rejects events with missing event object', async () => {
       const consoleSpy = jest.spyOn(console, 'error').mockImplementation();
@@ -864,7 +899,7 @@ describe('SocketManager', () => {
 
       const ack = jest.fn();
       await socketHandlers['room_event'](
-        {rid: undefined, event: {type: 'chat', timestamp: 1000, uid: 'u1'}},
+        {rid: undefined, event: {type: 'USER_PING', timestamp: 1000, uid: 'u1', params: {uid: 'u1'}}},
         ack
       );
 
@@ -873,34 +908,71 @@ describe('SocketManager', () => {
       consoleSpy.mockRestore();
     });
 
-    it('replaces non-numeric timestamps with Date.now()', async () => {
-      const {io, socketHandlers} = createMockIo();
-      const sm = new SocketManager(io);
-      sm.listen();
+    const ping = (timestamp: unknown = 1700000000000) => ({
+      type: 'USER_PING',
+      timestamp: timestamp as number,
+      uid: 'u1',
+      params: {uid: 'u1'},
+    });
+
+    it('stamps server time over whatever the client sent', async () => {
+      const {io, socketHandlers, mockSocket} = createMockIo();
+      mockSocket.rooms.add('room-r1');
+      new SocketManager(io).listen();
 
       const now = Date.now();
       const ack = jest.fn();
-      const event = {type: 'chat', timestamp: 'not-a-number' as any, uid: 'u1'};
-      await socketHandlers['room_event']({rid: 'r1', event}, ack);
+      const future = ping(now + 5 * 3600_000);
+      await socketHandlers['room_event']({rid: 'r1', event: future}, ack);
+      expect(future.timestamp).toBeGreaterThanOrEqual(now);
+      expect(future.timestamp).toBeLessThan(now + 60_000);
 
-      expect(typeof event.timestamp).toBe('number');
-      expect(event.timestamp).toBeGreaterThanOrEqual(now);
-      expect(ack).toHaveBeenCalled();
+      const garbage = ping('not-a-number');
+      await socketHandlers['room_event']({rid: 'r1', event: garbage}, ack);
+      expect(typeof garbage.timestamp).toBe('number');
+      expect(ack).toHaveBeenCalledTimes(2);
+      expect(ack).toHaveBeenCalledWith();
     });
 
     it('persists valid room events', async () => {
-      const {io, socketHandlers, toFn} = createMockIo();
-      const sm = new SocketManager(io);
-      sm.listen();
+      const {io, socketHandlers, toFn, mockSocket} = createMockIo();
+      mockSocket.rooms.add('room-r1');
+      new SocketManager(io).listen();
 
       const ack = jest.fn();
-      await socketHandlers['room_event'](
-        {rid: 'r1', event: {type: 'chat', timestamp: 1700000000000, uid: 'u1'}},
-        ack
-      );
+      await socketHandlers['room_event']({rid: 'r1', event: ping()}, ack);
 
       expect(pool.query).toHaveBeenCalledTimes(1);
       expect(toFn).toHaveBeenCalledWith('room-r1');
+      expect(ack).toHaveBeenCalledWith();
+    });
+
+    it('rejects events from a socket that has not joined the room', async () => {
+      const {io, socketHandlers} = createMockIo();
+      new SocketManager(io).listen();
+
+      const ack = jest.fn();
+      await socketHandlers['room_event']({rid: 'r1', event: ping()}, ack);
+
+      expect(ack).toHaveBeenCalledWith({error: 'not in room'});
+      expect(pool.query).not.toHaveBeenCalled();
+    });
+
+    it('rejects event types rooms do not have, before touching the database', async () => {
+      const warn = jest.spyOn(console, 'warn').mockImplementation();
+      const {io, socketHandlers, mockSocket} = createMockIo();
+      mockSocket.rooms.add('room-r1');
+      new SocketManager(io).listen();
+
+      const ack = jest.fn();
+      await socketHandlers['room_event'](
+        {rid: 'r1', event: {type: 'chat', timestamp: 1, uid: 'u1', params: {text: 'hi'}}},
+        ack
+      );
+
+      expect(ack).toHaveBeenCalledWith({error: 'invalid event'});
+      expect(pool.query).not.toHaveBeenCalled();
+      warn.mockRestore();
     });
 
     it('catches DB errors and reports to Sentry', async () => {
@@ -908,15 +980,12 @@ describe('SocketManager', () => {
       const dbError = new Error('connection lost');
       pool.query.mockRejectedValueOnce(dbError);
 
-      const {io, socketHandlers} = createMockIo();
-      const sm = new SocketManager(io);
-      sm.listen();
+      const {io, socketHandlers, mockSocket} = createMockIo();
+      mockSocket.rooms.add('room-r1');
+      new SocketManager(io).listen();
 
       const ack = jest.fn();
-      await socketHandlers['room_event'](
-        {rid: 'r1', event: {type: 'chat', timestamp: 1700000000000, uid: 'u1'}},
-        ack
-      );
+      await socketHandlers['room_event']({rid: 'r1', event: ping()}, ack);
 
       expect(Sentry.captureException).toHaveBeenCalledWith(dbError);
       expect(ack).not.toHaveBeenCalled();

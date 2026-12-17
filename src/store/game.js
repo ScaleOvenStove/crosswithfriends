@@ -68,8 +68,15 @@ function isTerminalJoinError(error) {
 // stall later events behind them. 'restricted' = owner gated this action
 // type; 'banned' = caller was kicked (also triggers forceDisconnect via
 // the 'kicked' broadcast, but defensive); 'create not allowed over socket'
-// is a protocol error that retries can't fix.
-const TERMINAL_EVENT_REJECTIONS = new Set(['restricted', 'banned', 'create not allowed over socket']);
+// is a protocol error that retries can't fix; 'invalid event' = the event
+// failed the server's shape checks (server/eventValidation.ts), and the same
+// bytes fail them again.
+const TERMINAL_EVENT_REJECTIONS = new Set([
+  'restricted',
+  'banned',
+  'create not allowed over socket',
+  'invalid event',
+]);
 function isTerminalEventRejection(error) {
   return TERMINAL_EVENT_REJECTIONS.has(error);
 }
