@@ -81,6 +81,11 @@ CREATE EXTENSION IF NOT EXISTS pg_trgm;
 \ir create_game_players.sql
 
 -- ============================================================
+-- 10c. guest_keys (no dependencies; filled by the socket handshake)
+-- ============================================================
+\ir create_guest_keys.sql
+
+-- ============================================================
 -- 11. game_dismissals (depends on users)
 -- ============================================================
 \ir create_game_dismissals.sql

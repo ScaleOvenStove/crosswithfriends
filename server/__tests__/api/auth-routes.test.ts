@@ -88,6 +88,10 @@ jest.mock('../../model/puzzle_solve', () => ({
   invalidateSolvedPidsCacheForUser: jest.fn(),
 }));
 jest.mock('../../model/user_games', () => ({invalidateAuthPuzzleStatusCache: jest.fn()}));
+const mockGuestKeyAllows = jest.fn();
+jest.mock('../../model/guest_keys', () => ({
+  guestKeyAllows: (...a: unknown[]) => mockGuestKeyAllows(...a),
+}));
 
 /**
  * passport.authenticate(strategy, opts, cb) returns a middleware. The mock
@@ -159,6 +163,7 @@ function buildApp() {
 beforeEach(() => {
   jest.clearAllMocks();
   passportResult = {err: null, user: false, info: null};
+  mockGuestKeyAllows.mockResolvedValue({allowed: true, result: 'match'});
   mockBcryptHash.mockResolvedValue('hashed-new-password');
   userModel.getUserProfile.mockResolvedValue(userRow());
   userModel.verifyPassword.mockResolvedValue(true);
@@ -931,6 +936,30 @@ describe('POST /auth/link-identity', () => {
 
     expect(res.status).toBe(400);
     expect(userModel.linkDfacId).not.toHaveBeenCalled();
+  });
+
+  // A guest id is visible to every co-player; only the browser holding its
+  // secret may link it, or anyone signed in could take over its history.
+  it('checks the guest key with the secret the browser sent', async () => {
+    userModel.linkDfacId.mockResolvedValue(true);
+    mockBackfillSolves.mockResolvedValue(0);
+
+    await request(buildApp())
+      .post('/auth/link-identity')
+      .set('Authorization', auth())
+      .send({dfacId: 'dfac-legacy', dfacSecret: 'f'.repeat(64)});
+
+    expect(mockGuestKeyAllows).toHaveBeenCalledWith('dfac-legacy', 'f'.repeat(64), 'link-identity');
+  });
+
+  it('refuses to link, or backfill, when the guest key does not allow it', async () => {
+    mockGuestKeyAllows.mockResolvedValue({allowed: false, result: 'mismatch'});
+
+    const res = await link();
+
+    expect(res.status).toBe(403);
+    expect(userModel.linkDfacId).not.toHaveBeenCalled();
+    expect(mockBackfillSolves).not.toHaveBeenCalled();
   });
 });
 

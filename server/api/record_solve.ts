@@ -12,6 +12,7 @@ import {
 import {getDfacIdsForUser} from '../model/user';
 import {getGamePid} from '../model/game';
 import {wasParticipantOfGame} from '../model/game_moderation';
+import {guestKeyAllows} from '../model/guest_keys';
 import {verifyAccessToken} from '../auth/jwt';
 
 const router = express.Router();
@@ -60,7 +61,7 @@ const MAX_PLAYER_COUNT = 1000;
  */
 router.post<{pid: string}, RecordSolveResponse, RecordSolveRequest>('/:pid', async (req, res, next) => {
   const {pid} = req.params;
-  const {gid, time_to_solve, player_count, snapshot, keep_replay, dfacId} = req.body;
+  const {gid, time_to_solve, player_count, snapshot, keep_replay, dfacId, dfacSecret} = req.body;
 
   // Optional auth: extract userId if token is present
   let userId: string | null = null;
@@ -119,7 +120,10 @@ router.post<{pid: string}, RecordSolveResponse, RecordSolveRequest>('/:pid', asy
         }
       }
     } else if (typeof dfacId === 'string' && dfacId.length > 0) {
-      participated = await wasParticipantOfGame(gid, {dfacId});
+      // The body dfacId is visible to every co-player and anyone who opens
+      // the game; the secret shows the caller's browser holds it.
+      const {allowed} = await guestKeyAllows(dfacId, dfacSecret, 'record_solve');
+      participated = allowed && (await wasParticipantOfGame(gid, {dfacId}));
     }
     if (!participated) {
       res.status(403).json({error: 'Not a participant of this game'});

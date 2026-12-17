@@ -41,6 +41,7 @@ import {
   validatePasswordResetToken,
 } from '../model/email_token';
 import {sendVerificationEmail, sendPasswordResetEmail} from '../model/mailer';
+import {guestKeyAllows} from '../model/guest_keys';
 import {pool, isTransientReadFailure} from '../model/pool';
 import {backfillSolvesForDfacId, invalidateSolvedPidsCacheForUser} from '../model/puzzle_solve';
 import {invalidateAuthPuzzleStatusCache} from '../model/user_games';
@@ -1253,9 +1254,17 @@ function claimBackfillSlot(userId: string, dfacId: string, now = Date.now()): bo
 }
 
 router.post('/link-identity', authLimiter, requireAuth, async (req, res) => {
-  const {dfacId} = req.body;
+  const {dfacId, dfacSecret} = req.body;
   if (!dfacId || typeof dfacId !== 'string') {
     res.status(400).json({error: 'dfacId is required'});
+    return;
+  }
+  // The guest id is visible to every co-player; the secret is what shows the
+  // caller holds it. Without it anyone signed in could take over another
+  // player's guest history, and block them from ever linking it themselves.
+  const {allowed} = await guestKeyAllows(dfacId, dfacSecret, 'link-identity');
+  if (!allowed) {
+    res.status(403).json({error: 'This guest id cannot be linked from this browser'});
     return;
   }
   const userId = req.authUser!.userId;

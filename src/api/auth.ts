@@ -1,4 +1,5 @@
 import {SERVER_URL} from './constants';
+import {getLocalSecret} from '../localAuth';
 
 export interface UserPreferences {
   vimMode?: boolean;
@@ -110,7 +111,7 @@ export async function linkIdentity(accessToken: string, dfacId: string): Promise
       'Content-Type': 'application/json',
       Authorization: `Bearer ${accessToken}`,
     },
-    body: JSON.stringify({dfacId}),
+    body: JSON.stringify({dfacId, dfacSecret: (await getLocalSecret()) ?? undefined}),
   });
 }
 

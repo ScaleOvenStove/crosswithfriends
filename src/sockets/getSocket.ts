@@ -1,6 +1,6 @@
 import {io, Socket} from 'socket.io-client';
 import {SOCKET_HOST} from '../api/constants';
-import getLocalId from '../localAuth';
+import getLocalId, {getLocalSecret} from '../localAuth';
 
 let websocketPromise: Promise<Socket> | undefined;
 let currentAuthToken: string | null = null;
@@ -36,11 +36,16 @@ export function tokenUserId(token: string | null): string | null {
   }
 }
 
+// Resolved before the first connection (getLocalSecret is async: it may wait
+// on a cross-tab lock), so buildAuth stays synchronous for token refreshes.
+let localSecret: string | null = null;
+
 function buildAuth(): Record<string, string> {
   const auth: Record<string, string> = {};
   if (currentAuthToken) auth.token = currentAuthToken;
   const dfacId = getLocalId();
   if (dfacId) auth.dfacId = dfacId;
+  if (dfacId && localSecret) auth.dfacSecret = localSecret;
   return auth;
 }
 
@@ -86,6 +91,7 @@ export const getSocket = () => {
   if (!websocketPromise) {
     websocketPromise = (async () => {
       await Promise.race([authReady, new Promise((resolve) => setTimeout(resolve, AUTH_READY_TIMEOUT_MS))]);
+      localSecret = await getLocalSecret().catch(() => null);
       // Start with long-polling (works on every network we care about,
       // including ones that strip WebSocket Upgrade headers — corporate
       // proxies, some mobile carriers, captive portals) and let Engine.IO

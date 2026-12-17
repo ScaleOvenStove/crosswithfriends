@@ -1,4 +1,5 @@
 import {SERVER_URL} from './constants';
+import {getLocalSecret} from '../localAuth';
 import {
   AddPuzzleRequest,
   AddPuzzleResponse,
@@ -87,6 +88,8 @@ export async function recordSolve(
     player_count: playerCount,
     snapshot,
     dfacId,
+    // Proves this browser holds dfacId; only guests' solves are checked on it.
+    dfacSecret: dfacId ? ((await getLocalSecret()) ?? undefined) : undefined,
   };
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',

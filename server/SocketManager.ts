@@ -16,6 +16,7 @@ import {
   wasParticipantOfGame,
 } from './model/game_moderation';
 import {getDfacIdsForUser} from './model/user';
+import {claimGuestKey} from './model/guest_keys';
 
 // Event types that are broadcast to connected clients but NOT persisted to the database.
 // updateCursor and addPing are high-frequency and only meaningful in real-time.
@@ -95,6 +96,15 @@ class SocketManager {
       const dfacId = socket.handshake.auth?.dfacId;
       if (typeof dfacId === 'string' && dfacId) {
         socket.data.dfacId = dfacId;
+        // Register this browser's guest key (see model/guest_keys.ts). Every
+        // page load handshakes, so this is what gets active guests a key.
+        // Gameplay doesn't depend on it, so don't hold the connection for it.
+        const dfacSecret = socket.handshake.auth?.dfacSecret;
+        if (dfacSecret !== undefined) {
+          claimGuestKey(dfacId, dfacSecret).catch((err) =>
+            Sentry.captureException(err, {level: 'warning', extra: {note: 'guest key (handshake)'}})
+          );
+        }
       }
       next();
     });
