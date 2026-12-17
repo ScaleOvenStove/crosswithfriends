@@ -774,3 +774,141 @@ describe('detach', () => {
     expect(game.socket).toBeUndefined();
   });
 });
+
+// ---- Retrying while the socket stays connected ----
+// A database restart fails joins and writes for a minute or so without
+// dropping any socket, so no reconnect comes to retry them.
+
+describe('retries while the socket stays connected', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    emitAsyncWithTimeout.mockImplementation(() => Promise.resolve());
+    emitAsync.mockImplementation((_socket, ...args) => {
+      const cb = args[args.length - 1];
+      if (typeof cb === 'function') return Promise.resolve(cb());
+      return Promise.resolve();
+    });
+  });
+
+  const joinCalls = () => emitAsyncWithTimeout.mock.calls.filter((c) => c[2] === 'join_game').length;
+
+  it('retries a join the server failed, then syncs and flushes', async () => {
+    let joinFails = true;
+    emitAsyncWithTimeout.mockImplementation((_s, _t, name) =>
+      Promise.resolve(name === 'join_game' && joinFails ? {error: 'internal error'} : undefined)
+    );
+    const history = [{id: 'c', type: 'create', timestamp: 0, params: {}}];
+    emitAsync.mockImplementation((_socket, name) =>
+      Promise.resolve(name === 'sync_all_game_events' ? history : undefined)
+    );
+    const game = makeGame();
+    const reconnected = vi.fn();
+    game.on('reconnect', reconnected);
+    await game.attach();
+    expect(game['_joined']).toBeFalsy();
+    expect(joinCalls()).toBe(1);
+
+    // Still down at the first retry.
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(joinCalls()).toBe(2);
+    expect(game['_joined']).toBeFalsy();
+
+    // Back up: the next retry (2s later) joins and catches up.
+    joinFails = false;
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(joinCalls()).toBe(3);
+    expect(game['_joined']).toBe(true);
+    expect(emitAsync.mock.calls.some((c) => c[1] === 'sync_all_game_events')).toBe(true);
+    expect(reconnected).toHaveBeenCalled();
+
+    // And stops retrying.
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(joinCalls()).toBe(3);
+  });
+
+  it('retries a join whose ack never came', async () => {
+    let first = true;
+    emitAsyncWithTimeout.mockImplementation((_s, _t, name) => {
+      if (name === 'join_game' && first) {
+        first = false;
+        return Promise.reject(new Error('Socket emit timed out'));
+      }
+      return Promise.resolve();
+    });
+    const game = makeGame();
+    await game.attach();
+    expect(game['_joined']).toBeFalsy();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(game['_joined']).toBe(true);
+  });
+
+  it('leaves a retry to the reconnect handler when the socket dropped meanwhile', async () => {
+    emitAsyncWithTimeout.mockImplementation((_s, _t, name) =>
+      Promise.resolve(name === 'join_game' ? {error: 'internal error'} : undefined)
+    );
+    const game = makeGame();
+    await game.attach();
+    mockSocket.connected = false;
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(joinCalls()).toBe(1);
+    expect(game).toBeTruthy();
+  });
+
+  it('stops retrying once detached', async () => {
+    emitAsyncWithTimeout.mockImplementation((_s, _t, name) =>
+      Promise.resolve(name === 'join_game' ? {error: 'internal error'} : undefined)
+    );
+    const game = makeGame();
+    await game.attach();
+    game.detach();
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(joinCalls()).toBe(1);
+  });
+
+  it('retries a failed flush without waiting for another edit, backing off', async () => {
+    const game = makeGame();
+    await game.attach();
+    let writesFail = true;
+    emitAsyncWithTimeout.mockImplementation((_s, _t, name) =>
+      Promise.resolve(name === 'game_event' && writesFail ? {error: 'unavailable'} : undefined)
+    );
+    const sends = () => emitAsyncWithTimeout.mock.calls.filter((c) => c[2] === 'game_event').length;
+
+    await game.addEvent({type: 'updateCell', timestamp: 1, params: {}});
+    // Direct send, then the flush right after queueing it.
+    expect(sends()).toBe(2);
+    expect(JSON.parse(localStorage.getItem('offline_queue_test-123'))).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(sends()).toBe(3);
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(sends()).toBe(3);
+
+    writesFail = false;
+    await vi.advanceTimersByTimeAsync(1);
+    expect(sends()).toBe(4);
+    expect(localStorage.getItem('offline_queue_test-123')).toBeNull();
+    expect(game.syncState).toBeNull();
+
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(sends()).toBe(4);
+  });
+
+  it('caps the backoff at 30 seconds', async () => {
+    const game = makeGame();
+    await game.attach();
+    emitAsyncWithTimeout.mockImplementation((_s, _t, name) =>
+      Promise.resolve(name === 'game_event' ? {error: 'unavailable'} : undefined)
+    );
+    const sends = () => emitAsyncWithTimeout.mock.calls.filter((c) => c[2] === 'game_event').length;
+    await game.addEvent({type: 'updateCell', timestamp: 1, params: {}});
+    // 1+2+4+8+16 = 31s of retries, then every 30s.
+    await vi.advanceTimersByTimeAsync(31000);
+    const before = sends();
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(sends()).toBe(before + 1);
+  });
+});

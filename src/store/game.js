@@ -88,6 +88,16 @@ function isTerminalEventRejection(error) {
 // already held are deduped by id, so a wide margin costs only bytes.
 const RESYNC_OVERLAP_MS = 2 * 60 * 1000;
 
+// Backoff for retrying a join or a queue flush that failed while the socket
+// stayed connected. A database outage (a restart, a failover) fails joins and
+// event writes for a minute or so without dropping any socket, so waiting for
+// a reconnect, as both used to, could mean waiting until the page reloads.
+const RETRY_BASE_MS = 1000;
+const RETRY_MAX_MS = 30000;
+function retryDelay(attempt) {
+  return Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** attempt);
+}
+
 // Every Game that hasn't been detached. The socket is shared across the tab
 // and the server tracks room membership per socket, not per Game, so a
 // detached Game may leave a room only if no live Game still uses it — e.g.
@@ -119,6 +129,11 @@ export default class Game extends EventEmitter {
     // Bumped on every disconnect, so a sync can tell whether one happened
     // while its request was in flight.
     this._disconnects = 0;
+    // Pending retry timers (see retryDelay) and how many attempts each has made.
+    this._rejoinTimer = null;
+    this._rejoinAttempts = 0;
+    this._flushTimer = null;
+    this._flushAttempts = 0;
     liveGames.add(this);
   }
 
@@ -130,6 +145,10 @@ export default class Game extends EventEmitter {
   detach() {
     this._detached = true;
     liveGames.delete(this);
+    clearTimeout(this._rejoinTimer);
+    clearTimeout(this._flushTimer);
+    this._rejoinTimer = null;
+    this._flushTimer = null;
     if (this.socket) {
       this._socketHandlers.forEach(([name, handler]) => this.socket.off(name, handler));
     }
@@ -159,6 +178,95 @@ export default class Game extends EventEmitter {
   get gid() {
     // NOTE: path is a string that looks like "/game/39-vosk"
     return this.path.substring(6);
+  }
+
+  // Join the game's room and catch up: what the reconnect handler does, and
+  // what a retry after a failed join does. A non-terminal failure (the
+  // server's 'internal error' while the database is down, or a lost ack)
+  // schedules another attempt, since the socket may well stay connected and
+  // no reconnect would come to retry it.
+  async _rejoin() {
+    if (this._detached || !this.socket) return;
+    const socket = this.socket;
+    const joinSentAt = Date.now();
+    let ack;
+    try {
+      ack = await emitAsyncWithTimeout(socket, 10000, 'join_game', this.gid);
+    } catch (e) {
+      console.warn('join_game ack timed out; will retry:', e?.message);
+      this._scheduleRejoin();
+      return;
+    }
+    const joinReceivedAt = Date.now();
+    if (this._detached) return;
+    if (ack && ack.error) {
+      if (isTerminalJoinError(ack.error)) {
+        this.joinRejected = ack.error;
+        this.emit('joinRejected', {reason: ack.error, gid: this.gid});
+        return;
+      }
+      // Non-terminal (e.g. 'internal error'). The socket isn't in the
+      // room — running flushOfflineQueue here would send game_event emits
+      // that the server rejects with 'not in game', and the flush treats
+      // a non-throwing ack as success and removes events from localStorage.
+      // Skip sync/flush and try the join again shortly.
+      console.warn('join_game returned non-terminal error, will retry:', ack.error);
+      this._scheduleRejoin();
+      return;
+    }
+    console.log('reconnected...');
+    this._rejoinAttempts = 0;
+    recordServerTimeExchange({
+      sentAt: joinSentAt,
+      serverReceivedAt: ack?.serverReceivedAt,
+      serverSentAt: ack?.serverTime,
+      receivedAt: joinReceivedAt,
+    });
+    this._joined = true;
+    this.syncState = null;
+    // Events broadcast while this socket was out of the room never reached
+    // it, so a rejoin after the first sync fetches history again to pick
+    // up other players' moves made during the gap. A game loaded from a
+    // solved snapshot is skipped: its board and chat already include the
+    // whole event log, and if someone has since chosen to keep the replay,
+    // the server now returns that log, whose ids this client never saw —
+    // replaying it would apply every event (each chat message) twice.
+    if (!this._loadedFromSnapshot) {
+      if (this._initialSyncCompleted && this._caughtUpAt !== null) {
+        await this.syncGameEventsSince();
+      } else {
+        await this.syncAllGameEvents({resync: this._initialSyncCompleted});
+      }
+    }
+    await this.flushOfflineQueue();
+    this.emitReconnect();
+  }
+
+  _scheduleRejoin() {
+    if (this._detached || this._rejoinTimer) return;
+    const delay = retryDelay(this._rejoinAttempts);
+    this._rejoinAttempts += 1;
+    this._rejoinTimer = setTimeout(() => {
+      this._rejoinTimer = null;
+      // Disconnected meanwhile: the reconnect handler rejoins on 'connect'.
+      if (this._detached || !this.socket?.connected) return;
+      this._rejoin();
+    }, delay);
+  }
+
+  // Retry a flush that stopped on a failure. Without this the queue waited for
+  // the next edit or a reconnect, so a player whose last move failed (the
+  // letter that finished the puzzle, say) kept it unsent until they reloaded.
+  _scheduleFlushRetry() {
+    if (this._detached || this._flushTimer) return;
+    const delay = retryDelay(this._flushAttempts);
+    this._flushAttempts += 1;
+    this._flushTimer = setTimeout(() => {
+      this._flushTimer = null;
+      // Not joined or disconnected: the rejoin path flushes once it succeeds.
+      if (this._detached || !this._joined || !this.socket?.connected) return;
+      this.flushOfflineQueue();
+    }, delay);
   }
 
   // Websocket code
@@ -256,50 +364,13 @@ export default class Game extends EventEmitter {
     // socket instance (the initial connect already fired before getSocket
     // resolved). Re-issues join_game, re-runs initial sync if it never
     // completed, and flushes queued events.
-    on('connect', async () => {
+    on('connect', () => {
       console.log('reconnecting...');
-      const joinSentAt = Date.now();
-      const ack = await emitAsync(socket, 'join_game', this.gid);
-      const joinReceivedAt = Date.now();
-      if (ack && ack.error) {
-        if (isTerminalJoinError(ack.error)) {
-          this.joinRejected = ack.error;
-          this.emit('joinRejected', {reason: ack.error, gid: this.gid});
-          return;
-        }
-        // Non-terminal (e.g. 'internal error'). The socket isn't in the
-        // room — running flushOfflineQueue here would send game_event emits
-        // that the server rejects with 'not in game', and the flush treats
-        // a non-throwing ack as success and removes events from localStorage.
-        // Skip sync/flush entirely; the next reconnect will retry join_game.
-        console.warn('join_game on reconnect returned non-terminal error, skipping sync/flush:', ack.error);
-        return;
-      }
-      console.log('reconnected...');
-      recordServerTimeExchange({
-        sentAt: joinSentAt,
-        serverReceivedAt: ack?.serverReceivedAt,
-        serverSentAt: ack?.serverTime,
-        receivedAt: joinReceivedAt,
-      });
-      this._joined = true;
-      this.syncState = null;
-      // Events broadcast while this socket was out of the room never reached
-      // it, so a reconnect after the first sync fetches history again to pick
-      // up other players' moves made during the gap. A game loaded from a
-      // solved snapshot is skipped: its board and chat already include the
-      // whole event log, and if someone has since chosen to keep the replay,
-      // the server now returns that log, whose ids this client never saw —
-      // replaying it would apply every event (each chat message) twice.
-      if (!this._loadedFromSnapshot) {
-        if (this._initialSyncCompleted && this._caughtUpAt !== null) {
-          await this.syncGameEventsSince();
-        } else {
-          await this.syncAllGameEvents({resync: this._initialSyncCompleted});
-        }
-      }
-      await this.flushOfflineQueue();
-      this.emitReconnect();
+      // A fresh connection: whatever retry was pending is superseded.
+      clearTimeout(this._rejoinTimer);
+      this._rejoinTimer = null;
+      this._rejoinAttempts = 0;
+      return this._rejoin();
     });
 
     // Initial join. Use a timeout so a mid-flight socket bounce (its ack
@@ -321,8 +392,9 @@ export default class Game extends EventEmitter {
         // attach() skips flush/sync — flushing on a socket that isn't in
         // the room would get every event acked with 'not in game' and
         // flushOfflineQueue would silently drop them from localStorage.
-        // The reconnect handler will retry join_game.
+        // _rejoin retries the join, then syncs and flushes.
         console.warn('join_game returned non-terminal error:', joinAck.error);
+        this._scheduleRejoin();
         return;
       }
       // Seed the server/local clock offset before the first live event, so a
@@ -338,8 +410,10 @@ export default class Game extends EventEmitter {
       this._joined = true;
     } catch (e) {
       // Ack lost mid-flight (bounce, transient network) — leave _joined
-      // false. The reconnect handler will retry and set it then.
-      console.warn('Initial join_game ack timed out; reconnect handler will retry:', e?.message);
+      // false. A bounce rejoins through the reconnect handler; otherwise
+      // _rejoin retries on a timer.
+      console.warn('Initial join_game ack timed out; will retry:', e?.message);
+      this._scheduleRejoin();
     }
   }
 
@@ -446,6 +520,7 @@ export default class Game extends EventEmitter {
         const queue = loadOfflineQueue(this.gid);
         if (queue.length === 0) {
           this.setSyncState(null);
+          this._flushAttempts = 0;
           break;
         }
 
@@ -481,6 +556,7 @@ export default class Game extends EventEmitter {
         } catch (err) {
           console.warn('Failed to flush offline event:', err.message);
           this.setSyncState('retrying', {retryIn: null});
+          this._scheduleFlushRetry();
           break; // Stop on first failure to preserve event order
         }
       }
