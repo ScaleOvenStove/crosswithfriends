@@ -16,9 +16,10 @@ import {Timeline} from '../components/Timeline/Timeline';
 import {isMobile, toArr} from '../lib/jsUtils';
 
 import {SERVER_URL} from '../api/constants';
+import {getStoredItem} from '../lib/safeStorage';
 
 const SCRUB_SPEED = 50; // 30 actions per second
-const AUTOPLAY_SPEEDS = localStorage.premium ? [1, 10, 100, 1000] : [1, 10, 100];
+const AUTOPLAY_SPEEDS = getStoredItem('premium') ? [1, 10, 100, 1000] : [1, 10, 100];
 
 const formatTime = (seconds) => {
   const hr = Math.floor(seconds / 3600);

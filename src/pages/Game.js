@@ -26,6 +26,7 @@ import {undismissGame, fetchGameModeration} from '../api/create_game.ts';
 import nameGenerator from '../lib/nameGenerator';
 
 import withRouter from '../lib/withRouter';
+import {getStoredItem, setStoredItem} from '../lib/safeStorage';
 
 export class Game extends Component {
   static contextType = AuthContext;
@@ -37,8 +38,8 @@ export class Game extends Component {
       gid: undefined,
       mobile: isMobile(),
       mode: 'game',
-      chatHidden: localStorage.getItem('chat_hidden') === 'true',
-      focusMode: localStorage.getItem('focus_mode') === 'true',
+      chatHidden: getStoredItem('chat_hidden') === 'true',
+      focusMode: getStoredItem('focus_mode') === 'true',
       lastReadChat: 0,
       replayRetained: null, // null = no snapshot yet, false = snapshot exists but not retained, true = retained
       savingReplay: false,
@@ -56,13 +57,13 @@ export class Game extends Component {
     };
     window.addEventListener('resize', this.handleResize);
     this.initialUsername =
-      localStorage.getItem(this.usernameKey) !== null
+      getStoredItem(this.usernameKey) !== null
         ? // If localStorage has a username for this game use that, if not
           // check if there's a default username, if there is none, use the
           // name generator
-          localStorage.getItem(this.usernameKey)
-        : localStorage.getItem('username_default') !== null
-          ? localStorage.getItem('username_default')
+          getStoredItem(this.usernameKey)
+        : getStoredItem('username_default') !== null
+          ? getStoredItem('username_default')
           : nameGenerator();
   }
 
@@ -380,7 +381,7 @@ export class Game extends Component {
   }
 
   get userColor() {
-    const preferredColor = localStorage.getItem(this.userColorKey);
+    const preferredColor = getStoredItem(this.userColorKey);
     const otherColors = Object.entries(this.game.users)
       .filter(([uid]) => uid !== this.userId)
       .map(([, user]) => user?.color)
@@ -395,7 +396,7 @@ export class Game extends Component {
     // picked here to avoid a clash in this game must not replace the one the
     // player chose; picking from the palette updates it (handleUpdateColor).
     if (!preferredColor) {
-      localStorage.setItem(this.userColorKey, color);
+      setStoredItem(this.userColorKey, color);
     }
     return color;
   }
@@ -403,7 +404,7 @@ export class Game extends Component {
   handleToggleFocusMode = () => {
     this.setState((prevState) => {
       const focusMode = !prevState.focusMode;
-      localStorage.setItem('focus_mode', String(focusMode));
+      setStoredItem('focus_mode', String(focusMode));
       return {focusMode};
     });
   };
@@ -414,7 +415,7 @@ export class Game extends Component {
     } else {
       this.setState((prevState) => {
         const chatHidden = !prevState.chatHidden;
-        localStorage.setItem('chat_hidden', String(chatHidden));
+        setStoredItem('chat_hidden', String(chatHidden));
         return {chatHidden};
       });
     }
@@ -436,7 +437,7 @@ export class Game extends Component {
 
   handleUpdateColor = (id, color) => {
     this.gameModel.updateColor(id, color);
-    localStorage.setItem(this.userColorKey, color);
+    setStoredItem(this.userColorKey, color);
   };
 
   updateSeenChatMessage = (message) => {

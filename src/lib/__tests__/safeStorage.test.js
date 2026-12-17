@@ -37,6 +37,23 @@ describe('safeStorage', () => {
     expect(getStoredItem('k')).toBeNull();
     expect(setStoredItem('k', 'v')).toBe(false);
   });
+
+  // JAVASCRIPT-REACT-8N: Firefox with corrupted site storage exposes
+  // localStorage but throws NS_ERROR_FAILURE from every call.
+  it('does not throw when getItem/setItem themselves throw', () => {
+    const fail = () => {
+      throw new Error('NS_ERROR_FAILURE');
+    };
+    const get = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(fail);
+    const set = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(fail);
+    try {
+      expect(getStoredItem('k')).toBeNull();
+      expect(setStoredItem('k', 'v')).toBe(false);
+    } finally {
+      get.mockRestore();
+      set.mockRestore();
+    }
+  });
 });
 
 describe('getLocalId with storage blocked', () => {
