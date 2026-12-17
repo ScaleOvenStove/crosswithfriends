@@ -20,6 +20,7 @@ import {optionalAuth} from './auth/middleware';
 import {cleanupExpiredTokens} from './model/refresh_token';
 import {cleanupExpiredEmailTokens, cleanupExpiredResetTokens} from './model/email_token';
 import {httpCompression, SOCKET_PER_MESSAGE_DEFLATE} from './compression';
+import {apiErrorHandler} from './api/errorHandler';
 
 const app = express();
 app.set('trust proxy', 1); // trust first proxy (Render) so req.ip reflects the real client
@@ -94,11 +95,7 @@ if (process.env.SERVE_STATIC) {
 
 Sentry.setupExpressErrorHandler(app);
 
-app.use((err: any, req: express.Request, res: express.Response, _next: express.NextFunction) => {
-  const status = err.statusCode || 500;
-  console.error(`[API Error] ${req.method} ${req.path}:`, err.message || err);
-  res.status(status).json({error: err.message || 'Internal server error'});
-});
+app.use(apiErrorHandler);
 
 // ================== Logging ================
 

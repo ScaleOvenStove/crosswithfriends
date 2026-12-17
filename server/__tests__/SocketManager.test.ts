@@ -402,6 +402,29 @@ describe('SocketManager', () => {
       consoleSpy.mockRestore();
     });
 
+    it.each([
+      ['the database shutting down', Object.assign(new Error('terminating connection'), {code: '57P01'})],
+      ['a refused connection', Object.assign(new Error('connect ECONNREFUSED'), {code: 'ECONNREFUSED'})],
+      ['a pool checkout timeout', new Error('timeout exceeded when trying to connect')],
+    ])('acks %s as unavailable so the client queues it at once', async (_label, dbError) => {
+      const consoleSpy = jest.spyOn(console, 'error').mockImplementation();
+      pool.query.mockRejectedValueOnce(dbError);
+
+      const {io, socketHandlers, emitFn} = createMockIo();
+      new SocketManager(io).listen();
+
+      const ack = jest.fn();
+      await socketHandlers['game_event'](
+        {gid: 'g1', event: {type: 'updateCell', timestamp: 1700000000000, params: {}}},
+        ack
+      );
+
+      expect(Sentry.captureException).toHaveBeenCalledWith(dbError);
+      expect(ack).toHaveBeenCalledWith({error: 'unavailable'});
+      expect(emitFn).not.toHaveBeenCalledWith('game_event', expect.anything());
+      consoleSpy.mockRestore();
+    });
+
     it('strips verifiedUserId from unauthenticated events', async () => {
       (verifyAccessToken as jest.Mock).mockReturnValue(null);
       const {io, socketHandlers} = createMockIo();

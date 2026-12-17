@@ -18,6 +18,7 @@ import {
 import {getDfacIdsForUser} from './model/user';
 import {claimGuestKey} from './model/guest_keys';
 import {validateGameEvent, validateRoomEvent} from './eventValidation';
+import {isDbUnavailable} from './dbErrors';
 
 // Event types that are broadcast to connected clients but NOT persisted to the database.
 // updateCursor and addPing are high-frequency and only meaningful in real-time.
@@ -410,7 +411,11 @@ class SocketManager {
         } catch (err) {
           console.error(`[Socket] game_event error:`, err);
           Sentry.captureException(err);
-          // Don't ack — let client timeout trigger retry for transient failures
+          // A database outage gets an immediate error ack, so the client
+          // queues the move now instead of waiting out its 10s ack timeout.
+          // The client retries either way. Other failures stay unacked and
+          // reach the client through that same timeout, as before.
+          if (isDbUnavailable(err) && typeof ack === 'function') ack({error: 'unavailable'});
         }
       });
 
