@@ -9,6 +9,7 @@ import {RoomEvent, SetGameRoomEvent, UserPingRoomEvent} from '../shared/roomEven
 import {useSocket} from '../sockets/useSocket';
 import {initialRoomState, roomReducer} from '../lib/reducers/room';
 import {emitAsync} from '../sockets/emitAsync';
+import {sendRoomEvent} from '../sockets/sendRoomEvent';
 import './css/room.css';
 
 const ACTIVE_SECONDS_TIMEOUT = 60;
@@ -72,15 +73,13 @@ const Room: React.FC = () => {
 
   async function sendUserPing() {
     if (socket) {
-      const event = UserPingRoomEvent();
-      emitAsync(socket, 'room_event', {rid, event});
+      sendRoomEvent(socket, rid, UserPingRoomEvent());
     }
   }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   async function setGame(gid: string) {
     if (socket) {
-      const event = SetGameRoomEvent(gid);
-      emitAsync(socket, 'room_event', {rid, event});
+      sendRoomEvent(socket, rid, SetGameRoomEvent(gid));
     }
   }
   useUpdateEffect(() => {
