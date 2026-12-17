@@ -115,6 +115,15 @@ describe('validateGameEvent', () => {
     expect(validateGameEvent(big(MAX_GAME_EVENT_BYTES - 200))).toBeNull();
   });
 
+  it('measures the cap in UTF-8 bytes, not characters', () => {
+    // 3 bytes each in UTF-8, 1 UTF-16 unit each.
+    const cjk = (n: number) => ({type: 'chat', timestamp: 1, params: {text: '漢'.repeat(n)}});
+    expect(validateGameEvent(cjk(Math.ceil(MAX_GAME_EVENT_BYTES / 3) + 1))).toBe('too large');
+    expect(validateGameEvent(cjk(Math.floor(MAX_GAME_EVENT_BYTES / 3) - 100))).toBeNull();
+    const room = {type: 'SET_GAME', uid: 'd1', params: {gid: 'g', pad: '漢'.repeat(1500)}};
+    expect(validateRoomEvent(room)).toBe('too large');
+  });
+
   it('rejects an event that cannot be serialized', () => {
     expect(validateGameEvent({type: 'chat', timestamp: 1, params: {text: 'hi', n: BigInt(1)}})).toBe(
       'too large'

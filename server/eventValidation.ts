@@ -66,12 +66,14 @@ function isShortString(v: unknown): boolean {
   return typeof v === 'string' && v.length > 0 && v.length <= MAX_ID_LENGTH;
 }
 
-// Serialized size, or Infinity when it can't be serialized (a cycle can't
-// arrive over the wire, but a BigInt or a getter that throws shouldn't crash
-// the handler either).
+// Serialized size in UTF-8 bytes (what is stored and sent; a string's length
+// counts UTF-16 units, so CJK text would get ~3x the cap), or Infinity when it
+// can't be serialized (a cycle can't arrive over the wire, but a BigInt or a
+// getter that throws shouldn't crash the handler either).
 function jsonSize(v: unknown): number {
   try {
-    return JSON.stringify(v)?.length ?? 0;
+    const json = JSON.stringify(v);
+    return json === undefined ? 0 : Buffer.byteLength(json, 'utf8');
   } catch {
     return Infinity;
   }
