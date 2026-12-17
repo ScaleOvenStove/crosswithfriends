@@ -29,11 +29,18 @@ function subscribeToRoomEvents(
     setEvents(allEvents);
     connected = true;
   }
+  // The server forgets room membership when the connection drops, and only
+  // members may send room events, so rejoin on every reconnect.
+  function rejoin() {
+    if (socket && connected) emitAsync(socket, 'join_room', rid);
+  }
   function unsubscribe() {
     if (!socket) return;
     console.log('unsubscribing from room events...');
+    socket.off('connect', rejoin);
     emitAsync(socket, 'leave_room', rid);
   }
+  socket?.on('connect', rejoin);
   const syncPromise = joinAndSync();
 
   return {syncPromise, unsubscribe};
