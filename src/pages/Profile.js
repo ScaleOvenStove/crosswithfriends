@@ -14,6 +14,7 @@ import AuthContext from '../lib/AuthContext';
 import {getUserStats} from '../api/user_stats';
 import {dismissGame} from '../api/create_game';
 import {formatMilliseconds} from '../components/Toolbar/Clock';
+import {getStoredItem, setStoredItem} from '../lib/safeStorage';
 
 function formatTime(ms) {
   if (!ms && ms !== 0) return '--';
@@ -74,7 +75,7 @@ const PAGE_SIZE_OPTIONS = [10, 20, 50, 100];
 
 function usePagination(items, storageKey, defaultPageSize = 10) {
   const [pageSize, setPageSizeState] = useState(() => {
-    const stored = Number(localStorage.getItem(storageKey));
+    const stored = Number(getStoredItem(storageKey));
     return PAGE_SIZE_OPTIONS.includes(stored) ? stored : defaultPageSize;
   });
   const [page, setPage] = useState(1);
@@ -83,7 +84,7 @@ function usePagination(items, storageKey, defaultPageSize = 10) {
     (n) => {
       setPageSizeState(n);
       setPage(1);
-      localStorage.setItem(storageKey, n);
+      setStoredItem(storageKey, n);
     },
     [storageKey]
   );

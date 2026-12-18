@@ -13,6 +13,7 @@ import {toArr} from '../../lib/jsUtils';
 import {toHex, darken, GREENISH} from '../../lib/colors';
 import GridWrapper from '../../lib/wrappers/GridWrapper';
 import {shouldSendClockKeepalive} from '../../lib/timing';
+import {getStoredItem, setStoredItem} from '../../lib/safeStorage';
 
 const skipFilledSquaresKey = 'skip-filled-squares';
 const autoAdvanceCursorKey = 'auto-advance-cursor';
@@ -48,7 +49,7 @@ export default class Game extends Component {
   componentDidMount() {
     let vimMode = false;
     try {
-      vimMode = JSON.parse(localStorage.getItem(vimModeKey)) || false;
+      vimMode = JSON.parse(getStoredItem(vimModeKey)) || false;
     } catch (_e) {
       console.error('Failed to parse local storage vim mode!');
     }
@@ -59,9 +60,9 @@ export default class Game extends Component {
 
     let skipFilledSquares = this.state.skipFilledSquares;
     try {
-      const storedValue = localStorage.getItem(skipFilledSquaresKey);
+      const storedValue = getStoredItem(skipFilledSquaresKey);
       if (storedValue != null) {
-        skipFilledSquares = JSON.parse(localStorage.getItem(skipFilledSquaresKey));
+        skipFilledSquares = JSON.parse(getStoredItem(skipFilledSquaresKey));
       }
     } catch (_e) {
       console.error('Failed to parse local storage: skipFilledSquares');
@@ -70,7 +71,7 @@ export default class Game extends Component {
 
     let autoAdvanceCursor = this.state.autoAdvanceCursor;
     try {
-      const storedValue = localStorage.getItem(autoAdvanceCursorKey);
+      const storedValue = getStoredItem(autoAdvanceCursorKey);
       if (storedValue != null) {
         autoAdvanceCursor = JSON.parse(storedValue);
       }
@@ -81,7 +82,7 @@ export default class Game extends Component {
 
     let showProgress = this.state.showProgress;
     try {
-      const storedValue = localStorage.getItem(showProgressKey);
+      const storedValue = getStoredItem(showProgressKey);
       if (storedValue != null) {
         showProgress = JSON.parse(storedValue);
       }
@@ -92,7 +93,7 @@ export default class Game extends Component {
 
     let subtleColors = this.state.subtleColors;
     try {
-      const storedValue = localStorage.getItem(subtleColorsKey);
+      const storedValue = getStoredItem(subtleColorsKey);
       if (storedValue != null) {
         subtleColors = JSON.parse(storedValue);
       }
@@ -105,7 +106,7 @@ export default class Game extends Component {
 
     let fontScale = this.state.fontScale;
     try {
-      const storedValue = localStorage.getItem('font-scale');
+      const storedValue = getStoredItem('font-scale');
       if (storedValue != null) {
         fontScale = JSON.parse(storedValue);
       }
@@ -259,7 +260,7 @@ export default class Game extends Component {
   handleToggleVimMode = () => {
     this.setState((prevState) => {
       const newVimMode = !prevState.vimMode;
-      localStorage.setItem(vimModeKey, JSON.stringify(newVimMode));
+      setStoredItem(vimModeKey, JSON.stringify(newVimMode));
       this.props.onPreferenceChange?.('vimMode', newVimMode);
       return {vimMode: newVimMode};
     });
@@ -287,7 +288,7 @@ export default class Game extends Component {
   handleToggleSkipFilledSquares = () => {
     this.setState((prevState) => {
       const skipFilledSquares = !prevState.skipFilledSquares;
-      localStorage.setItem(skipFilledSquaresKey, JSON.stringify(skipFilledSquares));
+      setStoredItem(skipFilledSquaresKey, JSON.stringify(skipFilledSquares));
       this.props.onPreferenceChange?.('skipFilledSquares', skipFilledSquares);
       return {skipFilledSquares};
     });
@@ -296,7 +297,7 @@ export default class Game extends Component {
   handleToggleAutoAdvanceCursor = () => {
     this.setState((prevState) => {
       const autoAdvanceCursor = !prevState.autoAdvanceCursor;
-      localStorage.setItem(autoAdvanceCursorKey, JSON.stringify(autoAdvanceCursor));
+      setStoredItem(autoAdvanceCursorKey, JSON.stringify(autoAdvanceCursor));
       this.props.onPreferenceChange?.('autoAdvanceCursor', autoAdvanceCursor);
       return {autoAdvanceCursor};
     });
@@ -305,7 +306,7 @@ export default class Game extends Component {
   handleToggleShowProgress = () => {
     this.setState((prevState) => {
       const showProgress = !prevState.showProgress;
-      localStorage.setItem(showProgressKey, JSON.stringify(showProgress));
+      setStoredItem(showProgressKey, JSON.stringify(showProgress));
       this.props.onPreferenceChange?.('showProgress', showProgress);
       return {showProgress};
     });
@@ -314,7 +315,7 @@ export default class Game extends Component {
   handleToggleSubtleColors = () => {
     this.setState((prevState) => {
       const subtleColors = !prevState.subtleColors;
-      localStorage.setItem(subtleColorsKey, JSON.stringify(subtleColors));
+      setStoredItem(subtleColorsKey, JSON.stringify(subtleColors));
       this.props.onPreferenceChange?.('subtleColors', subtleColors);
       return {subtleColors};
     });
@@ -372,7 +373,7 @@ export default class Game extends Component {
 
   handleFontScale = (delta) => {
     const next = Math.max(0.6, Math.min(2.0, this.state.fontScale + delta));
-    localStorage.setItem('font-scale', JSON.stringify(next));
+    setStoredItem('font-scale', JSON.stringify(next));
     this.setState({fontScale: next});
   };
 

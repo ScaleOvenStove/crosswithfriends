@@ -24,6 +24,7 @@ import {copyPuzzleId, copyText} from './puzzleId';
 import {getPuzzleSizeLabel} from '@shared/puzzleSize';
 import {getUserStats} from '../../api/user_stats';
 import {isPaneCollapsed, readCollapsePrefs, setPaneCollapsed} from './collapsePrefs';
+import {getStoredItem, setStoredItem} from '../../lib/safeStorage';
 
 const MAX_TOGGLE_DOTS = 5;
 
@@ -184,7 +185,7 @@ export default class Chat extends Component {
     const {id} = this.props;
     const username = this.props.users[id].displayName;
     this.props.onChat(username, id, message);
-    localStorage.setItem(Chat.usernameKey, username);
+    setStoredItem(Chat.usernameKey, username);
   };
 
   handleUpdateDisplayName = (username) => {
@@ -195,14 +196,14 @@ export default class Chat extends Component {
     const {id} = this.props;
     this.props.onUpdateDisplayName(id, displayName);
     this.setState({username: displayName});
-    localStorage.setItem(Chat.usernameKey, displayName);
+    setStoredItem(Chat.usernameKey, displayName);
     // Check if localStorage has username_default, if not set it to the last
     // updated name
     if (
-      localStorage.getItem('username_default') !== localStorage.getItem(Chat.usernameKey) &&
+      getStoredItem('username_default') !== getStoredItem(Chat.usernameKey) &&
       !isFromNameGenerator(displayName)
     ) {
-      localStorage.setItem('username_default', displayName);
+      setStoredItem('username_default', displayName);
     }
   };
 

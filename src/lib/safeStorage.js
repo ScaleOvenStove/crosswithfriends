@@ -4,7 +4,9 @@
 // browser blocks site data (third-party embeds, "block all cookies",
 // some privacy modes), so a `localStorage && ...` guard is not enough: the
 // guard is what throws. On the render path that blanks the whole app
-// (Sentry JAVASCRIPT-REACT-75). These helpers degrade to "nothing stored".
+// (Sentry JAVASCRIPT-REACT-75). Firefox can also throw NS_ERROR_FAILURE from
+// getItem/setItem when the site's stored data in the profile is corrupted
+// (Sentry JAVASCRIPT-REACT-8N). These helpers degrade to "nothing stored".
 
 export function getStoredItem(key) {
   try {

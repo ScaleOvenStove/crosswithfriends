@@ -1,3 +1,4 @@
+import {vi} from 'vitest';
 import {Game} from '../Game';
 
 const userColor = Object.getOwnPropertyDescriptor(Game.prototype, 'userColor').get;
@@ -30,5 +31,21 @@ describe('Game userColor', () => {
   it('keeps a clash-avoiding color stable once published', () => {
     localStorage.setItem('user_color', orange);
     expect(userColor.call(page({other: {color: orange}, me: {color: blue}}))).toBe(blue);
+  });
+
+  // JAVASCRIPT-REACT-8N: Firefox with corrupted site storage throws from
+  // every localStorage call; the game page must still pick a color.
+  it('picks a color when localStorage throws', () => {
+    const fail = () => {
+      throw new Error('NS_ERROR_FAILURE');
+    };
+    const get = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(fail);
+    const set = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(fail);
+    try {
+      expect(userColor.call(page({}))).toEqual(expect.any(String));
+    } finally {
+      get.mockRestore();
+      set.mockRestore();
+    }
   });
 });
