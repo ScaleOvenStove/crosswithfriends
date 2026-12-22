@@ -28,6 +28,10 @@ if (sentryDsn) {
       // with no stack or app frames — injected code, not ours (Sentry
       // JAVASCRIPT-REACT-N). Browser-raised rejections are not CustomEvents.
       /Event `CustomEvent` \(type=unhandledrejection\) captured as promise rejection/,
+      // An empty plain object rejected with no stack, Mac Safari only, always
+      // beside Google Analytics beacons that Safari blocked (Sentry
+      // JAVASCRIPT-REACT-3Q). Our code never rejects with a bare object.
+      /^Object captured as promise rejection with keys: \[object has no keys\]$/,
       // Obfuscated identifiers from injected scripts; our bundle has none
       // (JAVASCRIPT-REACT-8B).
       /\b_0x[0-9a-f]+ is not defined/,
