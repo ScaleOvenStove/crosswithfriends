@@ -14,10 +14,14 @@ jest.mock('../../model/pool', () => require('../../__mocks__/pool'));
 const mockGetPuzzleSolves = jest.fn();
 const mockGetGamePid = jest.fn();
 const mockGetPuzzle = jest.fn();
+const mockComputeGamesProgress = jest.fn();
 
 jest.mock('../../model/game', () => ({
   addInitialGameEvent: jest.fn(),
   getGamePid: (...a: unknown[]) => mockGetGamePid(...a),
+}));
+jest.mock('../../model/game_progress', () => ({
+  computeGamesProgress: (...a: unknown[]) => mockComputeGamesProgress(...a),
 }));
 jest.mock('../../model/puzzle', () => {
   const actual = jest.requireActual('../../model/puzzle');
@@ -65,6 +69,7 @@ beforeEach(() => {
   mockGetPuzzleSolves.mockResolvedValue([]);
   mockGetGamePid.mockResolvedValue(null);
   mockGetPuzzle.mockResolvedValue(null);
+  mockComputeGamesProgress.mockResolvedValue(new Map());
 });
 
 describe('GET /game/:gid', () => {
@@ -84,11 +89,14 @@ describe('GET /game/:gid', () => {
       author: 'Ann',
       solved: true,
       duration: 42000,
+      percentComplete: 100,
       size: '3x3',
       solutionHash: hashSolutionGrid(GRID),
     });
     // A solved game's pid comes from the solve record; no create-event lookup.
     expect(mockGetGamePid).not.toHaveBeenCalled();
+    // Nor is there any need to replay its events.
+    expect(mockComputeGamesProgress).not.toHaveBeenCalled();
   });
 
   it('returns an unsolved game via its create event', async () => {
@@ -97,6 +105,8 @@ describe('GET /game/:gid', () => {
       ...PUZZLE,
       info: {title: 'Tiny', titleOverride: 'Better', author: 'Ann'},
     });
+
+    mockComputeGamesProgress.mockResolvedValue(new Map([['g2', 67]]));
 
     const res = await request(buildApp()).get('/game/g2');
 
@@ -108,10 +118,12 @@ describe('GET /game/:gid', () => {
       author: 'Ann',
       solved: false,
       duration: null,
+      percentComplete: 67,
       size: '3x3',
       solutionHash: hashSolutionGrid(GRID),
     });
     expect(mockGetGamePid).toHaveBeenCalledWith('g2');
+    expect(mockComputeGamesProgress).toHaveBeenCalledWith(['g2']);
   });
 
   it('404s when the game does not exist', async () => {
