@@ -203,6 +203,7 @@ export interface GetGameResponse {
   author: string;
   solved: boolean;
   duration: number | null; // solve time in ms; null while unsolved
+  percentComplete: number; // 0-100, share of cells filled in (right or wrong); 100 once solved
   size: string;
   solutionHash: string;
 }

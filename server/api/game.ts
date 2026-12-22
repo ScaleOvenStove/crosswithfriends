@@ -3,6 +3,7 @@ import express from 'express';
 import {CreateGameResponse, CreateGameRequest, InfoJson, GetGameResponse} from '../../src/shared/types';
 
 import {addInitialGameEvent, getGamePid} from '../model/game';
+import {computeGamesProgress} from '../model/game_progress';
 import {getPuzzleSolves, invalidateInProgressCacheForUser} from '../model/puzzle_solve';
 import {getPuzzle, hashSolutionGrid} from '../model/puzzle';
 import {verifyAccessToken} from '../auth/jwt';
@@ -128,9 +129,9 @@ router.post<{}, CreateGameResponse | {error: string}, CreateGameRequest>(
  *     summary: Get game details
  *     description: >
  *       Returns game info for any game, solved or not: the puzzle it was created for,
- *       title, author, size, whether it has been solved and (if so) the solve time, plus a
- *       hash of the solution grid. The hash lets a client recognize the same puzzle across
- *       different pids (re-uploads) without exposing the answers.
+ *       title, author, size, how much of the grid is filled in, whether it has been solved and
+ *       (if so) the solve time, plus a hash of the solution grid. The hash lets a client
+ *       recognize the same puzzle across different pids (re-uploads) without exposing the answers.
  *     parameters:
  *       - in: path
  *         name: gid
@@ -151,6 +152,14 @@ router.post<{}, CreateGameResponse | {error: string}, CreateGameRequest>(
  *                 author: {type: string}
  *                 solved: {type: boolean}
  *                 duration: {type: number, nullable: true, description: Solve time in ms, null if unsolved}
+ *                 percentComplete:
+ *                   type: integer
+ *                   minimum: 0
+ *                   maximum: 100
+ *                   description: >
+ *                     Percentage of cells filled in, rounded, whether or not the letters are
+ *                     correct. Always 100 once solved; an unsolved game can also reach 100
+ *                     if the full grid has mistakes, so use "solved" to test for completion.
  *                 size: {type: string}
  *                 solutionHash:
  *                   type: string
@@ -175,6 +184,8 @@ router.get<{gid: string}, GetGameResponse>('/:gid', async (req, res) => {
     }
     const info = (puzzle.info || {}) as InfoJson & {titleOverride?: string};
     const grid = puzzle.grid || [];
+    // Progress replays the game's events, so skip it when the answer is known.
+    const percentComplete = solve ? 100 : ((await computeGamesProgress([gid])).get(gid) ?? 0);
 
     res.json({
       gid,
@@ -183,6 +194,7 @@ router.get<{gid: string}, GetGameResponse>('/:gid', async (req, res) => {
       author: info.author || 'Unknown',
       solved: Boolean(solve),
       duration: solve ? solve.time_taken_to_solve : null,
+      percentComplete,
       size: solve?.size ?? `${grid.length}x${grid[0]?.length ?? 0}`,
       solutionHash: hashSolutionGrid(grid),
     });
