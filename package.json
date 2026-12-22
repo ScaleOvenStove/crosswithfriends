@@ -94,7 +94,8 @@
       "handlebars": ">=4.7.10",
       "cross-spawn": ">=7.1.0 <8",
       "terser@5": ">=5.51.3 <6",
-      "nodemon>minimatch": "^11.0.8"
+      "nodemon>minimatch": "^11.0.8",
+      "parse5@8": ">=8.1.1 <9"
     },
     "onlyBuiltDependencies": [
       "bcrypt",
