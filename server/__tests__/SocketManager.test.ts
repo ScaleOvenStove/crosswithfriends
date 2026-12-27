@@ -80,7 +80,7 @@ describe('SocketManager', () => {
       const sqls = pool.query.mock.calls.map(([sql]) => String(sql));
       expect(sqls.filter((sql) => sql.includes('INSERT INTO game_events'))).toHaveLength(1);
       expect(toFn).toHaveBeenCalledWith('game-g1');
-      expect(emitFn).toHaveBeenCalledWith('game_event', expect.objectContaining({type: 'updateCell'}));
+      expect(emitFn).toHaveBeenCalledWith('game_event', expect.objectContaining({type: 'updateCell'}), 'g1');
     });
 
     it('skips persistence for ephemeral events (updateCursor)', async () => {
@@ -94,7 +94,11 @@ describe('SocketManager', () => {
       });
 
       expect(pool.query).not.toHaveBeenCalled();
-      expect(emitFn).toHaveBeenCalledWith('game_event', expect.objectContaining({type: 'updateCursor'}));
+      expect(emitFn).toHaveBeenCalledWith(
+        'game_event',
+        expect.objectContaining({type: 'updateCursor'}),
+        'g1'
+      );
     });
 
     it('skips persistence for ephemeral events (addPing)', async () => {
@@ -266,7 +270,8 @@ describe('SocketManager', () => {
       // Broadcast payload carries the server timestamp...
       expect(emitFn).toHaveBeenCalledWith(
         'game_event',
-        expect.objectContaining({timestamp: event.timestamp})
+        expect.objectContaining({timestamp: event.timestamp}),
+        'g1'
       );
       // ...and so does the persisted row's ts column.
       const insert = pool.query.mock.calls.find((call: unknown[]) =>
@@ -421,7 +426,7 @@ describe('SocketManager', () => {
 
       expect(Sentry.captureException).toHaveBeenCalledWith(dbError);
       expect(ack).toHaveBeenCalledWith({error: 'unavailable'});
-      expect(emitFn).not.toHaveBeenCalledWith('game_event', expect.anything());
+      expect(emitFn).not.toHaveBeenCalledWith('game_event', expect.anything(), expect.anything());
       consoleSpy.mockRestore();
     });
 

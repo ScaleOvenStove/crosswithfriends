@@ -2,7 +2,7 @@ import _ from 'lodash';
 import {makeGrid} from '../gameUtils';
 import {pool} from './pool';
 import {getPuzzle} from './puzzle';
-import {getGameSnapshot} from './game_snapshot';
+import {getGameSnapshot, syncSnapshotChat} from './game_snapshot';
 import {recordGamePlayer} from './game_players';
 
 const INITIAL_CLOCK = {lastUpdated: 0, totalTime: 0, trueTotalTime: 0, paused: true};
@@ -143,6 +143,21 @@ function keepsSolveHistory(laterEvents: any[]): boolean {
   return false;
 }
 
+/**
+ * Drop chat events whose message the snapshot already holds, for a game that
+ * replays its events on top of that snapshot. syncSnapshotChat copies messages
+ * sent after the solve into it, so replaying them would show each one twice.
+ */
+function withoutSnapshotChat(events: any[], snapshot: any): any[] {
+  const key = (senderId: any, timestamp: any, text: any) => JSON.stringify([senderId, timestamp, text]);
+  const messages = snapshot?.chat?.messages;
+  if (!Array.isArray(messages)) return events;
+  const held = new Set(messages.map((m: any) => key(m?.senderId, m?.timestamp, m?.text)));
+  return events.filter(
+    (e: any) => e?.type !== 'chat' || !held.has(key(e.params?.senderId, e.timestamp, e.params?.text))
+  );
+}
+
 export async function getGameEvents(gid: string) {
   // Check for a snapshot FIRST — if a non-replay snapshot exists, we only need
   // the create event (1 row) instead of loading the entire event history.
@@ -196,6 +211,11 @@ export async function getGameEvents(gid: string) {
       const rebuilt = await hydrateSlimCreateEvent(createEvent, fromSnapshot, snapshot?.pid);
       if (!rebuilt) return [];
       events[createIdx] = rebuilt;
+      if (fromSnapshot) {
+        // Only chat is dropped, but any before the create event would shift it.
+        const kept = withoutSnapshotChat(events, fromSnapshot.snapshot);
+        return hydrateLaterCreateEvents(kept, kept.indexOf(rebuilt));
+      }
     } else {
       await attachPuzzleImages(createEvent);
     }
@@ -331,6 +351,8 @@ export async function addGameEvent(gid: string, event: GameEvent) {
       VALUES ($1, $2, $3, $4, $5)`,
     [gid, uid, ts, event.type, event]
   );
+  // Before the caller broadcasts and acks, so a reload right after sees it.
+  if (event.type === 'chat') await syncSnapshotChat(gid);
   // Keep the player's game_players row current. Best-effort and throttled:
   // at most one write per player per game every few minutes. Not awaited:
   // the caller broadcasts and acknowledges the move after this returns, and

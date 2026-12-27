@@ -146,8 +146,9 @@ describe('saveGameSnapshot marks the game solved in game_players', () => {
   it('marks players solved after the snapshot is saved', async () => {
     await saveGameSnapshot('g1', 'p1', {users: {injected: {}}});
     expect(pool.query.mock.calls[0][0]).toContain('INSERT INTO game_snapshots');
-    expect(pool.query.mock.calls[1][0]).toContain('INSERT INTO game_players');
-    expect(pool.query.mock.calls[1][1]).toEqual(['g1', 'p1']);
+    expect(pool.query.mock.calls[1][0]).toContain('UPDATE game_snapshots');
+    expect(pool.query.mock.calls[2][0]).toContain('INSERT INTO game_players');
+    expect(pool.query.mock.calls[2][1]).toEqual(['g1', 'p1']);
   });
 
   it('does not touch game_players when the snapshot save fails', async () => {

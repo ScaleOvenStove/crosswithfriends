@@ -162,10 +162,9 @@ export default class Game extends EventEmitter {
   // room membership only after an await, so a leave_game sent right behind a
   // keystroke can land first and turn it into 'not in game'. With the
   // reconnect handler gone, that edit would then sit in the offline queue
-  // until the player reopened this game. It does still have to leave: the
-  // socket's game_event listener isn't per-game, so staying in the room would
-  // feed this game's live events to the Game that replaced it. A live Game on
-  // the same gid owns the room now, so in that case it stays.
+  // until the player reopened this game. It does still have to leave, or the
+  // server keeps sending this game's live events to a tab that shows another.
+  // A live Game on the same gid owns the room now, so in that case it stays.
   _maybeLeaveRoom() {
     if (!this._detached || this._leftRoom || this._inFlight.size > 0 || this._flushing) return;
     this._leftRoom = true;
@@ -303,7 +302,11 @@ export default class Game extends EventEmitter {
       this._behind = true;
       this._disconnects += 1;
     });
-    on('game_event', (event) => {
+    on('game_event', (event, gid) => {
+      // The socket can still be in the room of a game this tab just left (see
+      // _maybeLeaveRoom), so a chat message sent on the way out would land in
+      // this game. Backends from before the gid was sent leave it undefined.
+      if (gid !== undefined && gid !== this.gid) return;
       event = castNullsToUndefined(event);
       // Live events are server-stamped, so each one is a fresh sample of the
       // offset between server time and this device's clock. The game clock

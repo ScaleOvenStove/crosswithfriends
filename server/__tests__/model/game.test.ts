@@ -52,6 +52,16 @@ describe('addGameEvent', () => {
     expect(params[1]).toBeNull();
   });
 
+  it('copies a chat message into the snapshot before resolving, and nothing for other events', async () => {
+    const snapshotWrites = () =>
+      pool.query.mock.calls.filter(([sql]) => String(sql).includes('UPDATE game_snapshots'));
+    pool.query.mockResolvedValue({rows: []});
+    await addGameEvent('game-1', {timestamp: 1700000000000, type: 'updateCell', params: {id: 'u1'}});
+    expect(snapshotWrites()).toHaveLength(0);
+    await addGameEvent('game-1', {timestamp: 1700000000000, type: 'chat', params: {text: 'gg'}});
+    expect(snapshotWrites()).toHaveLength(1);
+  });
+
   it('stores the correct gid', async () => {
     const event: GameEvent = {
       timestamp: 1700000000000,

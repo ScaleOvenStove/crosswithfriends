@@ -285,6 +285,34 @@ describe('getGameEvents: slim create events', () => {
 
   // A contest game is solved by markSolved, and nothing requires a cell to be
   // filled in first, so its whole history can hold no board event at all.
+  it('shows chat sent after the solve once when the snapshot already holds it', async () => {
+    const said = (text: string, timestamp: number) => ({
+      type: 'chat',
+      timestamp,
+      params: {text, senderId: 'u1', sender: 'Ann'},
+    });
+    mockGetPuzzle.mockResolvedValue(plainPuzzle);
+    mockGetSnapshot.mockResolvedValue({
+      pid: 'p1',
+      replayRetained: true,
+      snapshot: {chat: {messages: [{text: 'gg', senderId: 'u1', sender: 'Ann', timestamp: 5}]}},
+    });
+    pool.query.mockResolvedValueOnce({
+      rows: [
+        {event_payload: createEvent(null)},
+        {event_payload: said('gg', 5)},
+        {event_payload: said('gg', 6)},
+      ],
+    });
+
+    const events = await getGameEvents('g1');
+    expect(events.map((e: any) => [e.type, e.timestamp])).toEqual([
+      ['create', 1700000000000],
+      ['chat', 6],
+    ]);
+    expect(events[0].params.game.chat.messages).toHaveLength(1);
+  });
+
   it('starts a contest game solved by markSolved alone from the fresh board', async () => {
     mockGetSnapshot.mockResolvedValue({...snapshot, replayRetained: true});
     mockGetPuzzle.mockResolvedValue({...plainPuzzle, contest: true});
