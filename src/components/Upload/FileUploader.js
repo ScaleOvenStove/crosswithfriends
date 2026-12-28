@@ -52,7 +52,7 @@ function convertPUZ(buffer) {
 
   const {grid: rawGrid, info, circles, shades, across, down, contest} = raw;
 
-  const {title, author, description} = info;
+  const {title, author, description, copyright} = info;
 
   const grid = rawGrid.map((row) => row.map(({solution}) => (solution !== undefined ? solution : '.')));
   const type = grid.length > 10 ? 'Daily Puzzle' : 'Mini Puzzle';
@@ -66,6 +66,9 @@ function convertPUZ(buffer) {
       title,
       author,
       description,
+      // Kept so the upload form can tell an NYT puzzle from its copyright
+      // line. Left off when empty: the server's schema rejects ''.
+      ...(copyright ? {copyright} : {}),
     },
     clues: {across, down},
     ...(contest ? {contest} : {}),

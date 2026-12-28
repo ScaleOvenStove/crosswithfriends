@@ -6,6 +6,7 @@ import FileUploader from './FileUploader';
 import UploadModal from './UploadModal';
 import {createNewPuzzle} from '../../api/puzzle';
 import AuthContext from '../../lib/AuthContext';
+import {hasNYTPrefix, isLikelyNYT, NYT_PREFIX, suggestedTitle} from './nytTitle';
 
 export default class Upload extends Component {
   static contextType = AuthContext;
@@ -32,7 +33,7 @@ export default class Upload extends Component {
       puzzle: {...puzzle},
       recentUnlistedPid: null,
       publicCheckboxChecked: false,
-      editTitle: puzzle.info?.title || '',
+      editTitle: suggestedTitle(puzzle.info),
       editAuthor: puzzle.info?.author || '',
       modal: {type: 'confirm'},
     });
@@ -124,6 +125,25 @@ export default class Upload extends Component {
     this.setState({editAuthor: e.target.value});
   };
 
+  renderNYTNote() {
+    const {puzzle, editTitle} = this.state;
+    if (!isLikelyNYT(puzzle?.info)) return null;
+    if (!hasNYTPrefix(editTitle)) {
+      return (
+        <p className="upload-modal--field-note upload-modal--field-note--warn" role="alert">
+          This looks like a New York Times puzzle. Please start the title with &ldquo;{NYT_PREFIX.trim()}
+          &rdquo; so players can find it, e.g. &ldquo;{NYT_PREFIX}Monday, December 28, 2026&rdquo;.
+        </p>
+      );
+    }
+    return (
+      <p className="upload-modal--field-note">
+        New York Times puzzles are titled &ldquo;{NYT_PREFIX}&lt;day&gt;, &lt;date&gt;&rdquo;. Please leave
+        the title as it is.
+      </p>
+    );
+  }
+
   renderModal() {
     const {modal, uploading} = this.state;
     if (!modal) return null;
@@ -156,6 +176,7 @@ export default class Upload extends Component {
                 value={this.state.editTitle}
                 onChange={this.handleChangeTitle}
               />
+              {this.renderNYTNote()}
             </div>
             <div className="upload-modal--field">
               <label className="upload-modal--field-label" htmlFor="upload-author">
