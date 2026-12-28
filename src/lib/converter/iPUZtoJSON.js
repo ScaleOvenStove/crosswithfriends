@@ -38,6 +38,7 @@ export default function iPUZtoJSON(readerResult) {
     title: jsonFromReader.title || '',
     author: jsonFromReader.author || '',
     description: jsonFromReader.notes || '',
+    ...(jsonFromReader.copyright ? {copyright: String(jsonFromReader.copyright)} : {}),
   };
   const circles = [];
   const shades = [];
