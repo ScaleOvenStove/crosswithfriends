@@ -130,3 +130,8 @@ CREATE EXTENSION IF NOT EXISTS pg_trgm;
 -- 19. puzzle list columns + trigger (depends on puzzles)
 -- ============================================================
 \ir alter_puzzles_add_list_columns.sql
+
+-- ============================================================
+-- 20. saved_searches (depends on users)
+-- ============================================================
+\ir create_saved_searches.sql

@@ -19,6 +19,7 @@ import clsx from 'clsx';
 import Nav from '../components/common/Nav';
 import Upload from '../components/Upload';
 import PuzzleList from '../components/PuzzleList';
+import SavedSearches from '../components/PuzzleList/SavedSearches';
 import {WelcomeVariantsControl} from '../components/WelcomeVariantsControl';
 import {isMobile, colorAverage} from '../lib/jsUtils';
 
@@ -503,6 +504,32 @@ export default class Welcome extends Component {
     e.stopPropagation();
   };
 
+  get currentFilter() {
+    const {search, sortBy, minRating, statusFilter, sizeFilter, typeFilter, dayOfWeekFilter} = this.props;
+    return {
+      search: search || '',
+      sortBy: sortBy || 'default',
+      minRating: minRating || 0,
+      statusFilter,
+      sizeFilter,
+      typeFilter,
+      dayOfWeekFilter,
+    };
+  }
+
+  applySavedSearch = (filter) => {
+    // A search still waiting out its debounce would land after this and undo it.
+    this.updateSearch.cancel();
+    if (this.searchInput.current) this.searchInput.current.value = filter.search;
+    this.props.setSearch(filter.search);
+    this.props.setSortBy(filter.sortBy);
+    this.props.setMinRating(filter.minRating);
+    this.props.setStatusFilter(filter.statusFilter);
+    this.props.setSizeFilter(filter.sizeFilter);
+    this.props.setTypeFilter(filter.typeFilter);
+    this.props.setDayOfWeekFilter(filter.dayOfWeekFilter);
+  };
+
   renderSearch() {
     const grow = this.mobile ? 0 : 1;
     return (
@@ -600,6 +627,7 @@ export default class Welcome extends Component {
           )}
           <div className="flex--column flex--grow welcome--main">
             {this.renderSearch()}
+            <SavedSearches currentFilter={this.currentFilter} onApply={this.applySavedSearch} />
             {this.renderPuzzles()}
           </div>
         </div>
