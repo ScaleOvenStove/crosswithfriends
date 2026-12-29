@@ -9,6 +9,7 @@ import getLocalId from '../../localAuth';
 import AuthContext from '../../lib/AuthContext';
 import './css/puzzleList.css';
 import Entry, {EntryProps} from './Entry';
+import {searchTerms} from './highlight';
 
 interface PuzzleStatuses {
   [pid: string]: 'solved' | 'started';
@@ -219,6 +220,8 @@ const NewPuzzleList: React.FC<NewPuzzleListProps> = (props) => {
       }[data.entryProps.status];
       return props.statusFilter[mappedStatus];
     });
+  const highlightTerms = searchTerms(props.filter.nameOrTitleFilter);
+
   return (
     <div
       ref={containerRef}
@@ -262,6 +265,7 @@ const NewPuzzleList: React.FC<NewPuzzleListProps> = (props) => {
             isPublic={entryProps.isPublic}
             contest={entryProps.contest}
             zenMode={entryProps.zenMode}
+            highlightTerms={highlightTerms}
           />
         </div>
       ))}

@@ -68,3 +68,14 @@
 .dark .puzzlelist--error--retry {
   background-color: var(--dark-blue-1);
 }
+
+.entry--highlight {
+  background: rgb(255 213 79 / 45%);
+  color: inherit;
+  border-radius: 2px;
+  padding: 0 1px;
+}
+
+.dark .entry--highlight {
+  background: rgb(255 193 7 / 30%);
+}

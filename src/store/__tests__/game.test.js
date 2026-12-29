@@ -779,6 +779,22 @@ describe('detach', () => {
 // A database restart fails joins and writes for a minute or so without
 // dropping any socket, so no reconnect comes to retry them.
 
+describe('live events from another game', () => {
+  it("ignores a broadcast for a game this tab just left, but not this game's or an untagged one", async () => {
+    const game = makeGame();
+    await game.connectToWebsocket();
+    const received = [];
+    game.on('wsEvent', (event) => received.push(event.id));
+    const handler = mockSocket.on.mock.calls.filter((c) => c[0] === 'game_event').pop()[1];
+
+    handler({id: 'other', type: 'chat', timestamp: 1, params: {text: 'gg'}}, 'other-456');
+    handler({id: 'mine', type: 'chat', timestamp: 2, params: {text: 'hi'}}, 'test-123');
+    handler({id: 'old-backend', type: 'chat', timestamp: 3, params: {text: 'yo'}});
+
+    expect(received).toEqual(['mine', 'old-backend']);
+  });
+});
+
 describe('retries while the socket stays connected', () => {
   beforeEach(() => {
     vi.useFakeTimers();

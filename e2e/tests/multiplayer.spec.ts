@@ -161,6 +161,35 @@ test.describe('Multiplayer sync', () => {
     await expect(valueOf(alice, target.r, target.c)).toHaveText('R', {timeout: 15_000});
   });
 
+  test('chat sent after the solve survives a reload', async ({browser}) => {
+    // A solved game reloads from the snapshot saved at the solve, not from its
+    // events, so a message sent after that has to be copied into the snapshot.
+    const alice = await newPlayer(browser);
+    await createGame(alice);
+
+    const saved = alice.waitForResponse((r) => r.url().includes('/api/record_solve/'), {timeout: 30_000});
+    const rows = ['HEART', 'EMBER', 'ABUSE', 'RESIN', 'TREND'];
+    for (let r = 0; r < rows.length; r += 1) {
+      for (let c = 0; c < rows[r].length; c += 1) await typeInto(alice, r, c, rows[r][c]);
+    }
+    expect((await saved).ok()).toBe(true);
+    // Solving opens a dialog on some layouts; it would cover the chat bar.
+    await alice.keyboard.press('Escape');
+
+    const input = alice.getByPlaceholder('[Enter] to chat');
+    await input.fill('gg gn');
+    await input.press('Enter');
+    await expect(alice.getByText('gg gn')).toBeVisible();
+    // Sent, not just drawn: an unsent message would be waiting in the queue.
+    await expect
+      .poll(() => alice.evaluate(() => (window as any).game.pendingEventIds().size), {timeout: 10_000})
+      .toBe(0);
+
+    await alice.reload();
+    await waitForGrid(alice);
+    await expect(alice.getByText('gg gn')).toHaveCount(1, {timeout: 15_000});
+  });
+
   test('letters typed while disconnected reach the other player after reconnecting', async ({browser}) => {
     // The offline queue in src/store/game.js mirrors unsent events to
     // localStorage and flushes them when the socket reconnects. The unit tests

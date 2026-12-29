@@ -2,7 +2,15 @@ import {pool, resetPoolMocks} from '../../__mocks__/pool';
 
 jest.mock('../../model/pool', () => require('../../__mocks__/pool'));
 
-import {saveGameSnapshot, getGameSnapshot, setReplayRetained} from '../../model/game_snapshot';
+jest.mock('@sentry/node', () => ({captureException: jest.fn()}));
+
+import * as Sentry from '@sentry/node';
+import {
+  saveGameSnapshot,
+  getGameSnapshot,
+  setReplayRetained,
+  syncSnapshotChat,
+} from '../../model/game_snapshot';
 
 describe('saveGameSnapshot', () => {
   beforeEach(() => {
@@ -36,6 +44,28 @@ describe('saveGameSnapshot', () => {
     await saveGameSnapshot('g1', 'p1', {}, true);
     const params = pool.query.mock.calls[0][1] as any[];
     expect(params[3]).toBe(true);
+  });
+});
+
+describe('syncSnapshotChat', () => {
+  beforeEach(() => {
+    resetPoolMocks();
+  });
+
+  it('runs after the snapshot is saved, to pick up chat sent while it was saving', async () => {
+    pool.query.mockResolvedValue({rows: []});
+    await saveGameSnapshot('g1', 'p1', {});
+    expect(pool.query.mock.calls[0][0]).toContain('INSERT INTO game_snapshots');
+    expect(pool.query.mock.calls[1][0]).toContain('UPDATE game_snapshots');
+    expect(pool.query.mock.calls[1][1]).toEqual(['g1']);
+  });
+
+  it('reports a failure without throwing, since the chat event is already stored', async () => {
+    const consoleSpy = jest.spyOn(console, 'error').mockImplementation();
+    pool.query.mockRejectedValueOnce(new Error('boom'));
+    await expect(syncSnapshotChat('g1')).resolves.toBeUndefined();
+    expect(Sentry.captureException).toHaveBeenCalledTimes(1);
+    consoleSpy.mockRestore();
   });
 });
 

@@ -5,6 +5,7 @@ import {GiCrossedSwords} from 'react-icons/gi';
 import {Link} from 'react-router';
 import {formatMilliseconds} from '../Toolbar/Clock';
 import {getPuzzleSizeLabel} from '@shared/puzzleSize';
+import {highlight} from './highlight';
 
 export interface EntryProps {
   info: {
@@ -13,6 +14,8 @@ export interface EntryProps {
   grid?: string[][];
   title: string;
   author: string;
+  // Search words to mark in the title and author line.
+  highlightTerms?: string[];
   originalTitle?: string;
   originalAuthor?: string;
   pid: string;
@@ -79,7 +82,7 @@ export default class Entry extends Component<EntryProps> {
           <div className="flex entry--top--left">
             <div className="flex--column entry--title-block">
               <p className="entry--title" title={title}>
-                {title}
+                {highlight(title, this.props.highlightTerms || [])}
               </p>
               {originalDisplay && (
                 <p className="entry--original" title={originalDisplay}>
@@ -98,7 +101,7 @@ export default class Entry extends Component<EntryProps> {
           </div>
           <div className="flex--column entry--main">
             <p className="entry--meta-line" title={displayName}>
-              {displayName}
+              {highlight(displayName, this.props.highlightTerms || [])}
             </p>
             <div className="flex entry--details">
               <p>
