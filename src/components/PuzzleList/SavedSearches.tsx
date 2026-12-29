@@ -95,7 +95,9 @@ export default function SavedSearches({currentFilter, onApply}: Props) {
   const [draftName, setDraftName] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Bumped when a save, rename or delete starts and again when it settles.
   const mutationCount = useRef(0);
+  const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
     if (!isAuthenticated || !accessToken) {
@@ -103,18 +105,21 @@ export default function SavedSearches({currentFilter, onApply}: Props) {
       return undefined;
     }
     let cancelled = false;
-    // A save, rename or delete that starts while this read is in flight makes
-    // its snapshot stale; dropping it keeps the change the player just made.
+    // A save, rename or delete that overlaps this read makes its snapshot
+    // stale: applying it would undo the change on screen. Read again instead,
+    // so the list still arrives even when that change failed.
     const mutationsAtStart = mutationCount.current;
     fetchSavedSearches(accessToken)
       .then((list) => {
-        if (!cancelled && mutationCount.current === mutationsAtStart) setSearches(list);
+        if (cancelled) return;
+        if (mutationCount.current === mutationsAtStart) setSearches(list);
+        else setReloadKey((k) => k + 1);
       })
       .catch((err) => Sentry.captureException(err));
     return () => {
       cancelled = true;
     };
-  }, [isAuthenticated, accessToken]);
+  }, [isAuthenticated, accessToken, reloadKey]);
 
   const startNew = useCallback(() => {
     setEditing({mode: 'new'});
@@ -165,6 +170,7 @@ export default function SavedSearches({currentFilter, onApply}: Props) {
       } catch (err) {
         setError(refusalMessage(err));
       } finally {
+        mutationCount.current += 1;
         setBusy(false);
       }
     },
@@ -182,6 +188,8 @@ export default function SavedSearches({currentFilter, onApply}: Props) {
         Sentry.captureException(err);
         // Put it back where it was so the list matches the server.
         setSearches((list) => _.sortBy([...list, saved], (s) => s.createdAt));
+      } finally {
+        mutationCount.current += 1;
       }
     },
     [accessToken]

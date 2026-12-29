@@ -108,7 +108,9 @@ describe('SavedSearches', () => {
 
   it('keeps a new save when a slower list read finishes after it', async () => {
     let finishRead!: (list: SavedSearch[]) => void;
-    api.fetchSavedSearches.mockReturnValue(new Promise((resolve) => (finishRead = resolve)));
+    api.fetchSavedSearches
+      .mockReturnValueOnce(new Promise((resolve) => (finishRead = resolve)))
+      .mockResolvedValue([savedNyt]);
     api.createSavedSearch.mockResolvedValue(savedNyt);
     await renderWith(nyt);
     act(() => byText('Save search')!.click());
@@ -116,8 +118,28 @@ describe('SavedSearches', () => {
       container.querySelector('form')!.dispatchEvent(new Event('submit', {bubbles: true, cancelable: true}));
     });
     expect(byText('NYT')).toBeDefined();
-    // The read started before the save, so its empty list is out of date.
+    // The read started before the save, so its empty list is out of date: it
+    // is read again instead of replacing the chip.
     await act(async () => finishRead([]));
+    expect(api.fetchSavedSearches).toHaveBeenCalledTimes(2);
+    expect(byText('NYT')).toBeDefined();
+  });
+
+  it('still shows existing searches when an early save is refused', async () => {
+    const {SavedSearchRefusedError} = await import('../../../api/saved_searches');
+    let finishRead!: (list: SavedSearch[]) => void;
+    api.fetchSavedSearches
+      .mockReturnValueOnce(new Promise((resolve) => (finishRead = resolve)))
+      .mockResolvedValue([savedNyt]);
+    api.createSavedSearch.mockRejectedValue(new SavedSearchRefusedError('limit', 20));
+    await renderWith({...base, search: 'Minis'});
+    act(() => byText('Save search')!.click());
+    await act(async () => {
+      container.querySelector('form')!.dispatchEvent(new Event('submit', {bubbles: true, cancelable: true}));
+    });
+    // The first read overlapped the save, so it is read again rather than lost.
+    await act(async () => finishRead([savedNyt]));
+    expect(api.fetchSavedSearches).toHaveBeenCalledTimes(2);
     expect(byText('NYT')).toBeDefined();
   });
 
