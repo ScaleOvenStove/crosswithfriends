@@ -1,0 +1,121 @@
+.saved-searches {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 25px 0;
+}
+
+.saved-searches--chip {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid #c9d7ea;
+  border-radius: 16px;
+  background: #f3f7fc;
+  overflow: hidden;
+}
+
+.saved-searches--chip--active {
+  border-color: var(--main-blue, #2196f3);
+  background: #e3f0fd;
+}
+
+.saved-searches--apply {
+  border: none;
+  background: none;
+  padding: 4px 6px 4px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  color: inherit;
+  cursor: pointer;
+}
+
+.saved-searches--icon {
+  display: inline-flex;
+  border: none;
+  background: none;
+  padding: 4px;
+  font-size: 14px;
+  color: #777;
+  cursor: pointer;
+}
+
+.saved-searches--icon:last-child {
+  padding-right: 8px;
+}
+
+.saved-searches--icon:hover,
+.saved-searches--apply:hover {
+  color: var(--main-blue, #2196f3);
+}
+
+.saved-searches--form {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.saved-searches--input {
+  padding: 4px 8px;
+  font-size: 13px;
+  border: 1px solid #ccc;
+  border-radius: 4px;
+  width: 180px;
+}
+
+.saved-searches--button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  font-size: 13px;
+  border: 1px solid var(--main-blue, #2196f3);
+  border-radius: 16px;
+  background: var(--main-blue, #2196f3);
+  color: #fff;
+  cursor: pointer;
+}
+
+.saved-searches--button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.saved-searches--button--plain,
+.saved-searches--save {
+  background: none;
+  color: var(--main-blue, #2196f3);
+}
+
+.saved-searches--error {
+  font-size: 12px;
+  color: #c62828;
+}
+
+.dark .saved-searches--chip {
+  border-color: var(--dark-background-2);
+  background: var(--dark-background-1);
+}
+
+.dark .saved-searches--chip--active {
+  border-color: var(--dark-blue-1);
+  background: var(--dark-background-2);
+}
+
+.dark .saved-searches--icon {
+  color: var(--dark-primary-text);
+}
+
+.dark .saved-searches--input {
+  background: var(--dark-background-1);
+  border-color: var(--dark-background-2);
+  color: var(--dark-primary-text);
+}
+
+.dark .saved-searches--error {
+  color: #ef9a9a;
+}
+
+.welcome.mobile .saved-searches {
+  padding: 8px 10px 0;
+}
