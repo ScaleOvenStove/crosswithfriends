@@ -2,7 +2,7 @@ import express from 'express';
 import Joi from 'joi';
 import {ipKeyGenerator, rateLimit} from 'express-rate-limit';
 import {requireAuth} from '../auth/middleware';
-import {PUZZLE_SORT_BY_VALUES} from '@shared/types';
+import {PUZZLE_SORT_BY_VALUES} from '../../src/shared/types';
 import {
   MAX_SAVED_SEARCHES,
   createSavedSearch,
