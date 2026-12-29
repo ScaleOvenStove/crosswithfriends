@@ -182,6 +182,8 @@ const buildDayOfWeekFilterClause = (
   };
 };
 
+export const MIN_RANKED_PHRASE_LENGTH = 5;
+
 export async function listPuzzles(
   filter: ListPuzzleRequestFilters,
   limit: number,
@@ -249,6 +251,24 @@ export async function listPuzzles(
       orderByClause = `ORDER BY pid_numeric DESC NULLS LAST`;
     }
 
+    // Each search word matches anywhere on its own, so "NY Times" also finds
+    // every "Seattle Times" puzzle by "Penny Dell". Put puzzles that contain
+    // the words as typed, in order, ahead of those, then sort as asked.
+    // Ranking costs a sort of every match instead of an index walk (~35 ms
+    // for "NY Times" on prod vs ~2 ms), so short phrases, which would match
+    // nearly everything anyway, are left unranked.
+    const searchWords = filter.nameOrTitleFilter.trim().split(/\s+/).filter(Boolean);
+    const searchPhrase = searchWords.join(' ');
+    const rankByPhrase = searchWords.length > 1 && searchPhrase.length >= MIN_RANKED_PHRASE_LENGTH;
+    const phraseParams = rankByPhrase ? [`%${searchPhrase}%`] : [];
+    if (rankByPhrase) {
+      const phraseParamIndex = userIdParamIndex + userIdParams.length;
+      orderByClause = orderByClause.replace(
+        'ORDER BY ',
+        `ORDER BY ((COALESCE(title_override, title_raw) || ' ' || COALESCE(author_override, author_raw)) ILIKE $${phraseParamIndex}) DESC, `
+      );
+    }
+
     // Rating and solve-time aggregates are denormalized onto puzzles
     // (maintained transactionally by recordSolve / upsertRating /
     // deleteRating). Reading them as plain columns is what makes this
@@ -276,7 +296,7 @@ export async function listPuzzles(
       LIMIT $1
       OFFSET $2
     `,
-      [limit, offset, ...parametersForTitleAuthorFilter, ...dayParams, ...userIdParams]
+      [limit, offset, ...parametersForTitleAuthorFilter, ...dayParams, ...userIdParams, ...phraseParams]
     );
     const puzzles: PuzzleListRow[] = rows.map(
       (row: {

@@ -127,6 +127,42 @@ describe('listPuzzles', () => {
     expect(params[3]).toBe('%mini%');
   });
 
+  it('ranks puzzles containing the whole phrase first', async () => {
+    pool.query.mockResolvedValue({rows: []});
+    const filter = {...defaultFilter, nameOrTitleFilter: '  NY   Times '};
+    const userId = 'user-1';
+
+    await listPuzzles(filter, 50, 0, userId);
+
+    const sql = pool.query.mock.calls[0][0] as string;
+    const params = pool.query.mock.calls[0][1] as any[];
+    const match = sql.match(/ORDER BY \(\(.*\) ILIKE \$(\d+)\) DESC, pid_numeric DESC NULLS LAST/);
+    expect(match).not.toBeNull();
+    expect(params[Number.parseInt(match![1], 10) - 1]).toBe('%NY Times%');
+    expect(params).toHaveLength(Number.parseInt(match![1], 10));
+  });
+
+  it('keeps the chosen sort after the phrase rank', async () => {
+    pool.query.mockResolvedValue({rows: []});
+    const filter = {...defaultFilter, nameOrTitleFilter: 'ny times', sortBy: 'rating_desc'};
+
+    await listPuzzles(filter as any, 50, 0);
+
+    const sql = pool.query.mock.calls[0][0] as string;
+    expect(sql).toMatch(/ILIKE \$\d+\) DESC, rating_weighted DESC NULLS LAST, pid_numeric DESC/);
+  });
+
+  it('does not rank single words or short phrases', async () => {
+    pool.query.mockResolvedValue({rows: []});
+
+    for (const nameOrTitleFilter of ['monday', 'a b']) {
+      pool.query.mockClear();
+      await listPuzzles({...defaultFilter, nameOrTitleFilter}, 50, 0);
+      const sql = pool.query.mock.calls[0][0] as string;
+      expect(sql).toContain('ORDER BY pid_numeric DESC NULLS LAST');
+    }
+  });
+
   it('applies size filter when not all sizes selected', async () => {
     pool.query.mockResolvedValue({rows: []});
     const filter = {
