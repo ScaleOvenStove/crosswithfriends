@@ -75,7 +75,9 @@ class SocketManager {
     if (!EPHEMERAL_EVENT_TYPES.has(event.type)) {
       await addGameEvent(gid, event);
     }
-    this.io.to(`game-${gid}`).emit('game_event', event);
+    // The gid lets a client drop events from a game it just left: its socket
+    // stays in that room until its last events are acked.
+    this.io.to(`game-${gid}`).emit('game_event', event, gid);
   }
 
   async addRoomEvent(rid: string, event: RoomEvent) {
