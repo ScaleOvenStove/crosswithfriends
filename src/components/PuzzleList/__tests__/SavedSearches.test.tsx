@@ -143,6 +143,26 @@ describe('SavedSearches', () => {
     expect(byText('NYT')).toBeDefined();
   });
 
+  it('shows a save once when a reload brings it in before the save answers', async () => {
+    let finishRead!: (list: SavedSearch[]) => void;
+    let finishSave!: (saved: SavedSearch) => void;
+    api.fetchSavedSearches
+      .mockReturnValueOnce(new Promise((resolve) => (finishRead = resolve)))
+      .mockResolvedValue([savedNyt]);
+    api.createSavedSearch.mockReturnValue(new Promise((resolve) => (finishSave = resolve)));
+    await renderWith(nyt);
+    act(() => byText('Save search')!.click());
+    await act(async () => {
+      container.querySelector('form')!.dispatchEvent(new Event('submit', {bubbles: true, cancelable: true}));
+    });
+    // The first read lands mid-save: it is held, not applied or re-run yet.
+    await act(async () => finishRead([]));
+    expect(api.fetchSavedSearches).toHaveBeenCalledTimes(1);
+    await act(async () => finishSave(savedNyt));
+    expect(api.fetchSavedSearches).toHaveBeenCalledTimes(2);
+    expect(buttons().filter((b) => b.textContent?.trim() === 'NYT')).toHaveLength(1);
+  });
+
   it('explains a refusal', async () => {
     const {SavedSearchRefusedError} = await import('../../../api/saved_searches');
     api.fetchSavedSearches.mockResolvedValue([]);

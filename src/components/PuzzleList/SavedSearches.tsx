@@ -95,9 +95,27 @@ export default function SavedSearches({currentFilter, onApply}: Props) {
   const [draftName, setDraftName] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  // Bumped when a save, rename or delete starts and again when it settles.
-  const mutationCount = useRef(0);
+  // A list read is only applied if no save, rename or delete was in flight at
+  // any point while it ran; otherwise its snapshot may predate or straddle the
+  // change, and it is read again once every change has settled.
+  const mutationCount = useRef(0); // bumped when a change starts and when it settles
+  const pendingMutations = useRef(0);
+  const reloadWhenSettled = useRef(false);
   const [reloadKey, setReloadKey] = useState(0);
+
+  const beginMutation = useCallback(() => {
+    pendingMutations.current += 1;
+    mutationCount.current += 1;
+  }, []);
+
+  const endMutation = useCallback(() => {
+    pendingMutations.current -= 1;
+    mutationCount.current += 1;
+    if (pendingMutations.current === 0 && reloadWhenSettled.current) {
+      reloadWhenSettled.current = false;
+      setReloadKey((k) => k + 1);
+    }
+  }, []);
 
   useEffect(() => {
     if (!isAuthenticated || !accessToken) {
@@ -105,15 +123,14 @@ export default function SavedSearches({currentFilter, onApply}: Props) {
       return undefined;
     }
     let cancelled = false;
-    // A save, rename or delete that overlaps this read makes its snapshot
-    // stale: applying it would undo the change on screen. Read again instead,
-    // so the list still arrives even when that change failed.
     const mutationsAtStart = mutationCount.current;
+    const pendingAtStart = pendingMutations.current;
     fetchSavedSearches(accessToken)
       .then((list) => {
         if (cancelled) return;
-        if (mutationCount.current === mutationsAtStart) setSearches(list);
-        else setReloadKey((k) => k + 1);
+        if (pendingMutations.current > 0) reloadWhenSettled.current = true;
+        else if (pendingAtStart > 0 || mutationCount.current !== mutationsAtStart) setReloadKey((k) => k + 1);
+        else setSearches(list);
       })
       .catch((err) => Sentry.captureException(err));
     return () => {
@@ -155,12 +172,13 @@ export default function SavedSearches({currentFilter, onApply}: Props) {
       e.preventDefault();
       const name = draftName.trim();
       if (!name || !accessToken || !editing) return;
-      mutationCount.current += 1;
+      beginMutation();
       setBusy(true);
       try {
         if (editing.mode === 'new') {
           const created = await createSavedSearch(accessToken, name, currentFilter);
-          setSearches((list) => [...list, created]);
+          // Upsert: a reload may already have brought this one in.
+          setSearches((list) => [...list.filter((s) => s.id !== created.id), created]);
         } else {
           const renamed = await renameSavedSearch(accessToken, editing.id, name);
           setSearches((list) => list.map((s) => (s.id === renamed.id ? renamed : s)));
@@ -170,17 +188,17 @@ export default function SavedSearches({currentFilter, onApply}: Props) {
       } catch (err) {
         setError(refusalMessage(err));
       } finally {
-        mutationCount.current += 1;
+        endMutation();
         setBusy(false);
       }
     },
-    [accessToken, currentFilter, draftName, editing]
+    [accessToken, beginMutation, currentFilter, draftName, editing, endMutation]
   );
 
   const handleDelete = useCallback(
     async (saved: SavedSearch) => {
       if (!accessToken) return;
-      mutationCount.current += 1;
+      beginMutation();
       setSearches((list) => list.filter((s) => s.id !== saved.id));
       try {
         await deleteSavedSearch(accessToken, saved.id);
@@ -189,10 +207,10 @@ export default function SavedSearches({currentFilter, onApply}: Props) {
         // Put it back where it was so the list matches the server.
         setSearches((list) => _.sortBy([...list, saved], (s) => s.createdAt));
       } finally {
-        mutationCount.current += 1;
+        endMutation();
       }
     },
-    [accessToken]
+    [accessToken, beginMutation, endMutation]
   );
 
   if (!isAuthenticated) return null;
