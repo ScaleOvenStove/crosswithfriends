@@ -1,6 +1,6 @@
 import './css/savedSearches.css';
 
-import {useCallback, useContext, useEffect, useState} from 'react';
+import {useCallback, useContext, useEffect, useRef, useState} from 'react';
 import type {ChangeEvent, FormEvent, KeyboardEvent} from 'react';
 import _ from 'lodash';
 import * as Sentry from '@sentry/react';
@@ -95,6 +95,7 @@ export default function SavedSearches({currentFilter, onApply}: Props) {
   const [draftName, setDraftName] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const mutationCount = useRef(0);
 
   useEffect(() => {
     if (!isAuthenticated || !accessToken) {
@@ -102,8 +103,13 @@ export default function SavedSearches({currentFilter, onApply}: Props) {
       return undefined;
     }
     let cancelled = false;
+    // A save, rename or delete that starts while this read is in flight makes
+    // its snapshot stale; dropping it keeps the change the player just made.
+    const mutationsAtStart = mutationCount.current;
     fetchSavedSearches(accessToken)
-      .then((list) => !cancelled && setSearches(list))
+      .then((list) => {
+        if (!cancelled && mutationCount.current === mutationsAtStart) setSearches(list);
+      })
       .catch((err) => Sentry.captureException(err));
     return () => {
       cancelled = true;
@@ -144,6 +150,7 @@ export default function SavedSearches({currentFilter, onApply}: Props) {
       e.preventDefault();
       const name = draftName.trim();
       if (!name || !accessToken || !editing) return;
+      mutationCount.current += 1;
       setBusy(true);
       try {
         if (editing.mode === 'new') {
@@ -167,6 +174,7 @@ export default function SavedSearches({currentFilter, onApply}: Props) {
   const handleDelete = useCallback(
     async (saved: SavedSearch) => {
       if (!accessToken) return;
+      mutationCount.current += 1;
       setSearches((list) => list.filter((s) => s.id !== saved.id));
       try {
         await deleteSavedSearch(accessToken, saved.id);

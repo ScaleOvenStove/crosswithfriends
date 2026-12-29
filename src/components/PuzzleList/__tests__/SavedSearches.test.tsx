@@ -106,6 +106,21 @@ describe('SavedSearches', () => {
     expect(byText('NYT')).toBeDefined();
   });
 
+  it('keeps a new save when a slower list read finishes after it', async () => {
+    let finishRead!: (list: SavedSearch[]) => void;
+    api.fetchSavedSearches.mockReturnValue(new Promise((resolve) => (finishRead = resolve)));
+    api.createSavedSearch.mockResolvedValue(savedNyt);
+    await renderWith(nyt);
+    act(() => byText('Save search')!.click());
+    await act(async () => {
+      container.querySelector('form')!.dispatchEvent(new Event('submit', {bubbles: true, cancelable: true}));
+    });
+    expect(byText('NYT')).toBeDefined();
+    // The read started before the save, so its empty list is out of date.
+    await act(async () => finishRead([]));
+    expect(byText('NYT')).toBeDefined();
+  });
+
   it('explains a refusal', async () => {
     const {SavedSearchRefusedError} = await import('../../../api/saved_searches');
     api.fetchSavedSearches.mockResolvedValue([]);
