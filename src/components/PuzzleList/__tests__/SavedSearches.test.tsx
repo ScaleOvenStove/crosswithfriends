@@ -47,10 +47,19 @@ afterEach(() => {
   container.remove();
 });
 
-async function renderWith(filter: SavedSearchFilter, {signedIn = true, onApply = vi.fn()} = {}) {
+async function renderWith(
+  filter: SavedSearchFilter,
+  {signedIn = true, onApply = vi.fn(), userId = 'u1'} = {}
+) {
   await act(async () => {
     root.render(
-      <AuthContext value={{isAuthenticated: signedIn, accessToken: signedIn ? 'tok' : null}}>
+      <AuthContext
+        value={{
+          isAuthenticated: signedIn,
+          accessToken: signedIn ? `tok-${userId}` : null,
+          user: signedIn ? {id: userId} : null,
+        }}
+      >
         <SavedSearches currentFilter={filter} onApply={onApply} />
       </AuthContext>
     );
@@ -102,7 +111,7 @@ describe('SavedSearches', () => {
     await act(async () => {
       container.querySelector('form')!.dispatchEvent(new Event('submit', {bubbles: true, cancelable: true}));
     });
-    expect(api.createSavedSearch).toHaveBeenCalledWith('tok', 'NY Times', nyt);
+    expect(api.createSavedSearch).toHaveBeenCalledWith('tok-u1', 'NY Times', nyt);
     expect(byText('NYT')).toBeDefined();
   });
 
@@ -163,6 +172,23 @@ describe('SavedSearches', () => {
     expect(buttons().filter((b) => b.textContent?.trim() === 'NYT')).toHaveLength(1);
   });
 
+  it('does not carry a save that answers after sign-out into the next account', async () => {
+    let finishSave!: (saved: SavedSearch) => void;
+    api.fetchSavedSearches.mockResolvedValue([]);
+    api.createSavedSearch.mockReturnValue(new Promise((resolve) => (finishSave = resolve)));
+    await renderWith(nyt);
+    act(() => byText('Save search')!.click());
+    await act(async () => {
+      container.querySelector('form')!.dispatchEvent(new Event('submit', {bubbles: true, cancelable: true}));
+    });
+    await renderWith(nyt, {signedIn: false});
+    await act(async () => finishSave(savedNyt));
+    // The next account's list is still loading, so nothing else would hide it.
+    api.fetchSavedSearches.mockReturnValue(new Promise(() => {}));
+    await renderWith(nyt, {userId: 'u2'});
+    expect(byText('NYT')).toBeUndefined();
+  });
+
   it('explains a refusal', async () => {
     const {SavedSearchRefusedError} = await import('../../../api/saved_searches');
     api.fetchSavedSearches.mockResolvedValue([]);
@@ -182,7 +208,7 @@ describe('SavedSearches', () => {
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[aria-label="Remove NYT"]')!.click();
     });
-    expect(api.deleteSavedSearch).toHaveBeenCalledWith('tok', '1');
+    expect(api.deleteSavedSearch).toHaveBeenCalledWith('tok-u1', '1');
     expect(byText('NYT')).toBeDefined();
   });
 

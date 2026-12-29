@@ -86,11 +86,19 @@ function SavedSearchChip({saved, active, onApply, onRename, onDelete}: ChipProps
 }
 
 export default function SavedSearches({currentFilter, onApply}: Props) {
-  const {accessToken, isAuthenticated} = useContext(AuthContext) as {
+  const {accessToken, isAuthenticated, user} = useContext(AuthContext) as {
     accessToken?: string | null;
     isAuthenticated?: boolean;
+    user?: {id?: string} | null;
   };
   const [searches, setSearches] = useState<SavedSearch[]>([]);
+  // Which account the component is showing. A save, rename or delete that
+  // answers after a sign-out or account switch must not touch the new list.
+  const sessionKey = `${isAuthenticated ? 'in' : 'out'}:${user?.id ?? ''}`;
+  const currentSession = useRef(sessionKey);
+  useEffect(() => {
+    currentSession.current = sessionKey;
+  }, [sessionKey]);
   const [editing, setEditing] = useState<Editing>(null);
   const [draftName, setDraftName] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -172,21 +180,25 @@ export default function SavedSearches({currentFilter, onApply}: Props) {
       e.preventDefault();
       const name = draftName.trim();
       if (!name || !accessToken || !editing) return;
+      const session = currentSession.current;
+      const sameSession = () => currentSession.current === session;
       beginMutation();
       setBusy(true);
       try {
         if (editing.mode === 'new') {
           const created = await createSavedSearch(accessToken, name, currentFilter);
+          if (!sameSession()) return;
           // Upsert: a reload may already have brought this one in.
           setSearches((list) => [...list.filter((s) => s.id !== created.id), created]);
         } else {
           const renamed = await renameSavedSearch(accessToken, editing.id, name);
+          if (!sameSession()) return;
           setSearches((list) => list.map((s) => (s.id === renamed.id ? renamed : s)));
         }
         setEditing(null);
         setError(null);
       } catch (err) {
-        setError(refusalMessage(err));
+        if (sameSession()) setError(refusalMessage(err));
       } finally {
         endMutation();
         setBusy(false);
@@ -198,14 +210,18 @@ export default function SavedSearches({currentFilter, onApply}: Props) {
   const handleDelete = useCallback(
     async (saved: SavedSearch) => {
       if (!accessToken) return;
+      const session = currentSession.current;
       beginMutation();
       setSearches((list) => list.filter((s) => s.id !== saved.id));
       try {
         await deleteSavedSearch(accessToken, saved.id);
       } catch (err) {
         Sentry.captureException(err);
-        // Put it back where it was so the list matches the server.
-        setSearches((list) => _.sortBy([...list, saved], (s) => s.createdAt));
+        // Put it back where it was so the list matches the server, unless
+        // the player has since signed out or switched accounts.
+        if (currentSession.current === session) {
+          setSearches((list) => _.sortBy([...list, saved], (s) => s.createdAt));
+        }
       } finally {
         endMutation();
       }

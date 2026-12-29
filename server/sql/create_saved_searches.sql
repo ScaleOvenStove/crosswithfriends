@@ -12,3 +12,8 @@ CREATE TABLE IF NOT EXISTS saved_searches (
 -- One name per user, case-insensitively, and the list query's order.
 CREATE UNIQUE INDEX IF NOT EXISTS saved_searches_user_name_idx ON saved_searches (user_id, lower(name));
 CREATE INDEX IF NOT EXISTS saved_searches_user_created_idx ON saved_searches (user_id, created_at);
+
+-- When this runs as a superuser, the app role needs explicit access to the
+-- table and to the id sequence that BIGSERIAL created.
+GRANT ALL ON TABLE public.saved_searches TO dfacadmin;
+GRANT USAGE, SELECT ON SEQUENCE public.saved_searches_id_seq TO dfacadmin;
