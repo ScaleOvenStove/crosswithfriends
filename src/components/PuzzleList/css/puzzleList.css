@@ -71,11 +71,13 @@
 
 .entry--highlight {
   background: rgb(255 213 79 / 45%);
-  color: inherit;
+  color: rgb(0 0 0 / 87%);
+  -webkit-text-fill-color: currentcolor;
   border-radius: 2px;
   padding: 0 1px;
 }
 
 .dark .entry--highlight {
   background: rgb(255 193 7 / 30%);
+  color: var(--dark-primary-text);
 }

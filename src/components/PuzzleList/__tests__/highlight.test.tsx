@@ -14,22 +14,22 @@ describe('searchTerms', () => {
 describe('highlight', () => {
   it('marks every term, ignoring case', () => {
     expect(html('NY Times, Monday', ['ny', 'times'])).toBe(
-      '<mark class="entry--highlight">NY</mark> <mark class="entry--highlight">Times</mark>, Monday'
+      '<span class="entry--highlight">NY</span> <span class="entry--highlight">Times</span>, Monday'
     );
   });
 
   it('marks matches inside words, as the search does', () => {
     expect(html('Penny Dell Publishing', ['ny'])).toBe(
-      'Pen<mark class="entry--highlight">ny</mark> Dell Publishing'
+      'Pen<span class="entry--highlight">ny</span> Dell Publishing'
     );
   });
 
   it('prefers the longer term where two overlap', () => {
-    expect(html('Times', ['t', 'times'])).toBe('<mark class="entry--highlight">Times</mark>');
+    expect(html('Times', ['t', 'times'])).toBe('<span class="entry--highlight">Times</span>');
   });
 
   it('treats regex characters literally', () => {
-    expect(html('Who? (Mini)', ['(mini)'])).toBe('Who? <mark class="entry--highlight">(Mini)</mark>');
+    expect(html('Who? (Mini)', ['(mini)'])).toBe('Who? <span class="entry--highlight">(Mini)</span>');
   });
 
   it('returns the text unchanged with no terms or no match', () => {
