@@ -49,15 +49,22 @@ afterEach(() => {
 
 async function renderWith(
   filter: SavedSearchFilter,
-  {signedIn = true, onApply = vi.fn(), userId = 'u1'} = {}
+  {
+    signedIn = true,
+    onApply = vi.fn(),
+    userId = 'u1' as string,
+    token = undefined as string | undefined,
+    refreshSession = vi.fn(),
+  } = {}
 ) {
   await act(async () => {
     root.render(
       <AuthContext
         value={{
           isAuthenticated: signedIn,
-          accessToken: signedIn ? `tok-${userId}` : null,
+          accessToken: signedIn ? (token ?? `tok-${userId}`) : null,
           user: signedIn ? {id: userId} : null,
+          refreshSession,
         }}
       >
         <SavedSearches currentFilter={filter} onApply={onApply} />
@@ -187,6 +194,56 @@ describe('SavedSearches', () => {
     api.fetchSavedSearches.mockReturnValue(new Promise(() => {}));
     await renderWith(nyt, {userId: 'u2'});
     expect(byText('NYT')).toBeUndefined();
+  });
+
+  describe('when the access token has expired', () => {
+    it('refreshes it instead of reporting the failed list read, then loads', async () => {
+      const Sentry = await import('@sentry/react');
+      const {SavedSearchAuthError} = await import('../../../api/saved_searches');
+      const refreshSession = vi.fn().mockResolvedValue('tok-new');
+      api.fetchSavedSearches.mockRejectedValueOnce(new SavedSearchAuthError()).mockResolvedValue([savedNyt]);
+      await renderWith(base, {refreshSession});
+      expect(refreshSession).toHaveBeenCalledTimes(1);
+      expect(Sentry.captureException).not.toHaveBeenCalled();
+      // The context hands out the new token, and the list loads with it.
+      await renderWith(base, {refreshSession, token: 'tok-new'});
+      expect(api.fetchSavedSearches).toHaveBeenLastCalledWith('tok-new');
+      expect(byText('NYT')).toBeDefined();
+    });
+
+    it('refreshes and retries a save once', async () => {
+      const {SavedSearchAuthError} = await import('../../../api/saved_searches');
+      const refreshSession = vi.fn().mockResolvedValue('tok-new');
+      api.fetchSavedSearches.mockResolvedValue([]);
+      api.createSavedSearch.mockRejectedValueOnce(new SavedSearchAuthError()).mockResolvedValue(savedNyt);
+      await renderWith(nyt, {refreshSession});
+      act(() => byText('Save search')!.click());
+      await act(async () => {
+        container
+          .querySelector('form')!
+          .dispatchEvent(new Event('submit', {bubbles: true, cancelable: true}));
+      });
+      expect(api.createSavedSearch).toHaveBeenNthCalledWith(1, 'tok-u1', 'NY Times', nyt);
+      expect(api.createSavedSearch).toHaveBeenNthCalledWith(2, 'tok-new', 'NY Times', nyt);
+      expect(byText('NYT')).toBeDefined();
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+    });
+
+    it('asks the player to sign in again when the session cannot be refreshed', async () => {
+      const {SavedSearchAuthError} = await import('../../../api/saved_searches');
+      const refreshSession = vi.fn().mockResolvedValue(null);
+      api.fetchSavedSearches.mockResolvedValue([]);
+      api.createSavedSearch.mockRejectedValue(new SavedSearchAuthError());
+      await renderWith(nyt, {refreshSession});
+      act(() => byText('Save search')!.click());
+      await act(async () => {
+        container
+          .querySelector('form')!
+          .dispatchEvent(new Event('submit', {bubbles: true, cancelable: true}));
+      });
+      expect(api.createSavedSearch).toHaveBeenCalledTimes(1);
+      expect(container.querySelector('[role="alert"]')!.textContent).toContain('sign in again');
+    });
   });
 
   it('explains a refusal', async () => {

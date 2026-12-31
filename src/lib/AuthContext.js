@@ -5,6 +5,23 @@ import getLocalId from '../localAuth';
 
 const AuthContext = createContext({});
 
+// Refresh this long before the access token runs out.
+const REFRESH_MARGIN_MS = 60 * 1000;
+// Used when a token's expiry can't be read: the server issues 15-minute tokens.
+const FALLBACK_REFRESH_MS = 14 * 60 * 1000;
+
+// Reads the exp claim (ms since epoch) from a JWT without verifying it; the
+// server verifies. Returns null for anything that isn't a readable JWT.
+export function tokenExpiresAt(token) {
+  try {
+    const payload = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+    const {exp} = JSON.parse(atob(payload));
+    return typeof exp === 'number' ? exp * 1000 : null;
+  } catch {
+    return null;
+  }
+}
+
 // Maps server preference keys to localStorage keys
 const PREF_STORAGE_MAP = {
   vimMode: {key: 'vim-mode', type: 'json', default: false},
@@ -72,6 +89,7 @@ export function AuthProvider({children}) {
   const debounceTimerRef = useRef(null);
   const pendingPrefsRef = useRef({});
   const accessTokenRef = useRef(accessToken);
+  const refreshInFlightRef = useRef(null);
 
   // Keep ref in sync so debounced callbacks use the latest token
   useEffect(() => {
@@ -112,23 +130,61 @@ export function AuthProvider({children}) {
     })();
   }, []);
 
-  // Refresh access token before it expires (~14 min)
+  // Gets a new access token, sharing one request between every caller that
+  // asks while it is in flight: the refresh token rotates on each use, so two
+  // parallel refreshes would race. Resolves to the new token, or null if the
+  // session could not be refreshed.
+  const refreshSession = useCallback(() => {
+    if (!refreshInFlightRef.current) {
+      refreshInFlightRef.current = refreshAccessToken()
+        .then((result) => {
+          if (!result) return null;
+          accessTokenRef.current = result.accessToken;
+          setAccessToken(result.accessToken);
+          return result.accessToken;
+        })
+        .catch(() => null)
+        .finally(() => {
+          refreshInFlightRef.current = null;
+        });
+    }
+    return refreshInFlightRef.current;
+  }, []);
+
+  // Refresh shortly before the access token expires.
   useEffect(() => {
     if (accessToken) {
-      refreshTimerRef.current = setTimeout(
-        async () => {
-          const result = await refreshAccessToken();
-          if (result) {
-            setAccessToken(result.accessToken);
-          }
-        },
-        14 * 60 * 1000
-      );
+      const expiresAt = tokenExpiresAt(accessToken);
+      const delay = expiresAt ? Math.max(0, expiresAt - Date.now() - REFRESH_MARGIN_MS) : FALLBACK_REFRESH_MS;
+      refreshTimerRef.current = setTimeout(refreshSession, delay);
     }
     return () => {
       if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
     };
-  }, [accessToken]);
+  }, [accessToken, refreshSession]);
+
+  // Timers don't run while a phone sleeps or a tab sits in the background, so
+  // the one above can fire long after the token died. When the page comes
+  // back, refresh at once if the token has expired or is about to.
+  useEffect(() => {
+    const refreshIfStale = () => {
+      if (document.visibilityState === 'hidden') return;
+      const token = accessTokenRef.current;
+      if (!token) return;
+      const expiresAt = tokenExpiresAt(token);
+      if (expiresAt && expiresAt - Date.now() < REFRESH_MARGIN_MS) refreshSession();
+    };
+    document.addEventListener('visibilitychange', refreshIfStale);
+    window.addEventListener('pageshow', refreshIfStale);
+    window.addEventListener('focus', refreshIfStale);
+    window.addEventListener('online', refreshIfStale);
+    return () => {
+      document.removeEventListener('visibilitychange', refreshIfStale);
+      window.removeEventListener('pageshow', refreshIfStale);
+      window.removeEventListener('focus', refreshIfStale);
+      window.removeEventListener('online', refreshIfStale);
+    };
+  }, [refreshSession]);
 
   const handleLoginSuccess = useCallback(async (tokens) => {
     setAccessToken(tokens.accessToken);
@@ -187,6 +243,7 @@ export function AuthProvider({children}) {
     handleLoginSuccess,
     handleLogout,
     refreshUser,
+    refreshSession,
     preferences,
     savePreference,
   };

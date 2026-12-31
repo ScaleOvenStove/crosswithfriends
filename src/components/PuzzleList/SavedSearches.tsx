@@ -12,6 +12,7 @@ import {
   fetchSavedSearches,
   renameSavedSearch,
   SavedSearch,
+  SavedSearchAuthError,
   SavedSearchFilter,
   SavedSearchRefusedError,
 } from '../../api/saved_searches';
@@ -42,6 +43,8 @@ function refusalMessage(err: unknown): string {
       ? `You can save up to ${err.max ?? 20} searches. Remove one first.`
       : 'You already have a saved search with that name.';
   }
+  // Still refused after a token refresh: the session itself has ended.
+  if (err instanceof SavedSearchAuthError) return 'Your sign-in has expired. Please sign in again.';
   Sentry.captureException(err);
   return 'Something went wrong. Please try again.';
 }
@@ -86,11 +89,29 @@ function SavedSearchChip({saved, active, onApply, onRename, onDelete}: ChipProps
 }
 
 export default function SavedSearches({currentFilter, onApply}: Props) {
-  const {accessToken, isAuthenticated, user} = useContext(AuthContext) as {
+  const {accessToken, isAuthenticated, user, refreshSession} = useContext(AuthContext) as {
     accessToken?: string | null;
     isAuthenticated?: boolean;
     user?: {id?: string} | null;
+    refreshSession?: () => Promise<string | null>;
   };
+
+  // Runs a call with the current token; if the server says the token has
+  // expired (a phone that slept past its refresh, say), refreshes once and
+  // runs it again with the new one.
+  const withFreshToken = useCallback(
+    async <T,>(token: string, call: (t: string) => Promise<T>): Promise<T> => {
+      try {
+        return await call(token);
+      } catch (err) {
+        if (!(err instanceof SavedSearchAuthError) || !refreshSession) throw err;
+        const fresh = await refreshSession();
+        if (!fresh) throw err;
+        return call(fresh);
+      }
+    },
+    [refreshSession]
+  );
   const [searches, setSearches] = useState<SavedSearch[]>([]);
   // Which account the component is showing. A save, rename or delete that
   // answers after a sign-out or account switch must not touch the new list.
@@ -140,11 +161,19 @@ export default function SavedSearches({currentFilter, onApply}: Props) {
         else if (pendingAtStart > 0 || mutationCount.current !== mutationsAtStart) setReloadKey((k) => k + 1);
         else setSearches(list);
       })
-      .catch((err) => Sentry.captureException(err));
+      .catch((err) => {
+        // An expired token is not an error: refreshing it gives the context a
+        // new token, and this effect runs again with it.
+        if (err instanceof SavedSearchAuthError) {
+          if (!cancelled) refreshSession?.();
+          return;
+        }
+        Sentry.captureException(err);
+      });
     return () => {
       cancelled = true;
     };
-  }, [isAuthenticated, accessToken, reloadKey]);
+  }, [isAuthenticated, accessToken, reloadKey, refreshSession]);
 
   const startNew = useCallback(() => {
     setEditing({mode: 'new'});
@@ -186,12 +215,12 @@ export default function SavedSearches({currentFilter, onApply}: Props) {
       setBusy(true);
       try {
         if (editing.mode === 'new') {
-          const created = await createSavedSearch(accessToken, name, currentFilter);
+          const created = await withFreshToken(accessToken, (t) => createSavedSearch(t, name, currentFilter));
           if (!sameSession()) return;
           // Upsert: a reload may already have brought this one in.
           setSearches((list) => [...list.filter((s) => s.id !== created.id), created]);
         } else {
-          const renamed = await renameSavedSearch(accessToken, editing.id, name);
+          const renamed = await withFreshToken(accessToken, (t) => renameSavedSearch(t, editing.id, name));
           if (!sameSession()) return;
           setSearches((list) => list.map((s) => (s.id === renamed.id ? renamed : s)));
         }
@@ -204,7 +233,7 @@ export default function SavedSearches({currentFilter, onApply}: Props) {
         setBusy(false);
       }
     },
-    [accessToken, beginMutation, currentFilter, draftName, editing, endMutation]
+    [accessToken, beginMutation, currentFilter, draftName, editing, endMutation, withFreshToken]
   );
 
   const handleDelete = useCallback(
@@ -214,7 +243,7 @@ export default function SavedSearches({currentFilter, onApply}: Props) {
       beginMutation();
       setSearches((list) => list.filter((s) => s.id !== saved.id));
       try {
-        await deleteSavedSearch(accessToken, saved.id);
+        await withFreshToken(accessToken, (t) => deleteSavedSearch(t, saved.id));
       } catch (err) {
         Sentry.captureException(err);
         // Put it back where it was so the list matches the server, unless
@@ -226,7 +255,7 @@ export default function SavedSearches({currentFilter, onApply}: Props) {
         endMutation();
       }
     },
-    [accessToken, beginMutation, endMutation]
+    [accessToken, beginMutation, endMutation, withFreshToken]
   );
 
   if (!isAuthenticated) return null;
