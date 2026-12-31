@@ -32,7 +32,7 @@ jest.mock('../../model/user_games', () => ({
 }));
 jest.mock('../../auth/jwt', () => ({verifyAccessToken: (...a: unknown[]) => mockVerifyAccessToken(...a)}));
 
-const USER_ID = 'user-123';
+const USER_ID = '0b5d3c2e-7f1a-4e8b-9c6d-2a4f8e1b3c5d';
 
 /** A Postgres statement_timeout, as pg surfaces it (SQLSTATE 57014). */
 function statementTimeout() {
@@ -238,5 +238,26 @@ describe('GET /user-stats/:userId — degraded reads', () => {
     const res = await getOwnProfile();
 
     expect(res.status).toBe(500);
+  });
+});
+
+describe('GET /user-stats/:userId — malformed ids', () => {
+  beforeEach(() => jest.clearAllMocks());
+
+  it.each(['u1', 'not-a-uuid', '0b5d3c2e-7f1a-4e8b-9c6d-2a4f8e1b3c5dX', "1' OR '1'='1"])(
+    'answers 404 for %p without querying',
+    async (id) => {
+      const res = await request(buildApp()).get(`/user-stats/${encodeURIComponent(id)}`);
+      expect(res.status).toBe(404);
+      expect(res.body).toEqual({error: 'User not found'});
+      expect(mockGetUserById).not.toHaveBeenCalled();
+    }
+  );
+
+  it('still looks up a well-formed id, in any case', async () => {
+    mockGetUserById.mockResolvedValue(null);
+    const res = await request(buildApp()).get(`/user-stats/${USER_ID.toUpperCase()}`);
+    expect(res.status).toBe(404);
+    expect(mockGetUserById).toHaveBeenCalledWith(USER_ID.toUpperCase());
   });
 });
