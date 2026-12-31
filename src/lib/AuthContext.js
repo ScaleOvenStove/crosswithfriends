@@ -7,16 +7,18 @@ const AuthContext = createContext({});
 
 // Refresh this long before the access token runs out.
 const REFRESH_MARGIN_MS = 60 * 1000;
-// Used when a token's expiry can't be read: the server issues 15-minute tokens.
-const FALLBACK_REFRESH_MS = 14 * 60 * 1000;
+// Used when a token's lifetime can't be read: the server issues 15-minute tokens.
+const FALLBACK_LIFETIME_MS = 15 * 60 * 1000;
 
-// Reads the exp claim (ms since epoch) from a JWT without verifying it; the
-// server verifies. Returns null for anything that isn't a readable JWT.
-export function tokenExpiresAt(token) {
+// How long a JWT is good for (exp - iat, in ms), read without verifying it;
+// the server verifies. Both claims come from the server's clock, so this holds
+// however far the device's clock is off, where comparing exp with Date.now()
+// would not. Returns null for anything that isn't a readable JWT.
+export function tokenLifetimeMs(token) {
   try {
     const payload = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
-    const {exp} = JSON.parse(atob(payload));
-    return typeof exp === 'number' ? exp * 1000 : null;
+    const {exp, iat} = JSON.parse(atob(payload));
+    return typeof exp === 'number' && typeof iat === 'number' && exp > iat ? (exp - iat) * 1000 : null;
   } catch {
     return null;
   }
@@ -90,6 +92,7 @@ export function AuthProvider({children}) {
   const pendingPrefsRef = useRef({});
   const accessTokenRef = useRef(accessToken);
   const refreshInFlightRef = useRef(null);
+  const tokenDeadlineRef = useRef(null);
 
   // Keep ref in sync so debounced callbacks use the latest token
   useEffect(() => {
@@ -151,12 +154,15 @@ export function AuthProvider({children}) {
     return refreshInFlightRef.current;
   }, []);
 
-  // Refresh shortly before the access token expires.
+  // Refresh shortly before the access token expires. The deadline is kept in
+  // this device's own clock: when the token arrived plus its lifetime.
   useEffect(() => {
     if (accessToken) {
-      const expiresAt = tokenExpiresAt(accessToken);
-      const delay = expiresAt ? Math.max(0, expiresAt - Date.now() - REFRESH_MARGIN_MS) : FALLBACK_REFRESH_MS;
-      refreshTimerRef.current = setTimeout(refreshSession, delay);
+      const lifetime = tokenLifetimeMs(accessToken) ?? FALLBACK_LIFETIME_MS;
+      tokenDeadlineRef.current = Date.now() + lifetime;
+      refreshTimerRef.current = setTimeout(refreshSession, Math.max(0, lifetime - REFRESH_MARGIN_MS));
+    } else {
+      tokenDeadlineRef.current = null;
     }
     return () => {
       if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
@@ -169,10 +175,8 @@ export function AuthProvider({children}) {
   useEffect(() => {
     const refreshIfStale = () => {
       if (document.visibilityState === 'hidden') return;
-      const token = accessTokenRef.current;
-      if (!token) return;
-      const expiresAt = tokenExpiresAt(token);
-      if (expiresAt && expiresAt - Date.now() < REFRESH_MARGIN_MS) refreshSession();
+      const deadline = tokenDeadlineRef.current;
+      if (accessTokenRef.current && deadline && deadline - Date.now() < REFRESH_MARGIN_MS) refreshSession();
     };
     document.addEventListener('visibilitychange', refreshIfStale);
     window.addEventListener('pageshow', refreshIfStale);
