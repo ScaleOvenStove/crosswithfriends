@@ -39,10 +39,19 @@ export class SavedSearchRefusedError extends Error {
   }
 }
 
+// The access token was refused, usually because it expired.
+export class SavedSearchAuthError extends Error {
+  constructor() {
+    super('Saved searches: not signed in (401)');
+    this.name = 'SavedSearchAuthError';
+  }
+}
+
 const url = (id?: string) => `${SERVER_URL}/api/saved-searches${id ? `/${encodeURIComponent(id)}` : ''}`;
 const auth = (accessToken: string) => ({Authorization: `Bearer ${accessToken}`});
 
 async function refusalOrError(resp: Response, action: string): Promise<never> {
+  if (resp.status === 401) throw new SavedSearchAuthError();
   if (resp.status === 409) {
     const body = await resp.json().catch(() => ({}));
     throw new SavedSearchRefusedError(body.error === 'limit' ? 'limit' : 'duplicate', body.max);
@@ -52,6 +61,7 @@ async function refusalOrError(resp: Response, action: string): Promise<never> {
 
 export async function fetchSavedSearches(accessToken: string): Promise<SavedSearch[]> {
   const resp = await fetch(url(), {headers: auth(accessToken)});
+  if (resp.status === 401) throw new SavedSearchAuthError();
   if (!resp.ok) throw new Error(`Failed to fetch saved searches (${resp.status})`);
   const body = await resp.json();
   return body.savedSearches;
@@ -83,6 +93,7 @@ export async function renameSavedSearch(accessToken: string, id: string, name: s
 
 export async function deleteSavedSearch(accessToken: string, id: string): Promise<void> {
   const resp = await fetch(url(id), {method: 'DELETE', headers: auth(accessToken)});
+  if (resp.status === 401) throw new SavedSearchAuthError();
   // 404: already gone, which is what the caller wanted.
   if (!resp.ok && resp.status !== 404) throw new Error(`Failed to delete saved search (${resp.status})`);
 }
