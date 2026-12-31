@@ -98,15 +98,19 @@ export default function SavedSearches({currentFilter, onApply}: Props) {
 
   // Runs a call with the current token; if the server says the token has
   // expired (a phone that slept past its refresh, say), refreshes once and
-  // runs it again with the new one.
+  // runs it again with the new one. Only while the account that started the
+  // call is still the one signed in: after a sign-out and another sign-in,
+  // the refresh would hand back the new account's token, and the retry would
+  // write the old account's change into it.
   const withFreshToken = useCallback(
-    async <T,>(token: string, call: (t: string) => Promise<T>): Promise<T> => {
+    async <T,>(token: string, session: string, call: (t: string) => Promise<T>): Promise<T> => {
       try {
         return await call(token);
       } catch (err) {
         if (!(err instanceof SavedSearchAuthError) || !refreshSession) throw err;
+        if (currentSession.current !== session) throw err;
         const fresh = await refreshSession();
-        if (!fresh) throw err;
+        if (!fresh || currentSession.current !== session) throw err;
         return call(fresh);
       }
     },
@@ -215,12 +219,16 @@ export default function SavedSearches({currentFilter, onApply}: Props) {
       setBusy(true);
       try {
         if (editing.mode === 'new') {
-          const created = await withFreshToken(accessToken, (t) => createSavedSearch(t, name, currentFilter));
+          const created = await withFreshToken(accessToken, session, (t) =>
+            createSavedSearch(t, name, currentFilter)
+          );
           if (!sameSession()) return;
           // Upsert: a reload may already have brought this one in.
           setSearches((list) => [...list.filter((s) => s.id !== created.id), created]);
         } else {
-          const renamed = await withFreshToken(accessToken, (t) => renameSavedSearch(t, editing.id, name));
+          const renamed = await withFreshToken(accessToken, session, (t) =>
+            renameSavedSearch(t, editing.id, name)
+          );
           if (!sameSession()) return;
           setSearches((list) => list.map((s) => (s.id === renamed.id ? renamed : s)));
         }
@@ -243,7 +251,7 @@ export default function SavedSearches({currentFilter, onApply}: Props) {
       beginMutation();
       setSearches((list) => list.filter((s) => s.id !== saved.id));
       try {
-        await withFreshToken(accessToken, (t) => deleteSavedSearch(t, saved.id));
+        await withFreshToken(accessToken, session, (t) => deleteSavedSearch(t, saved.id));
       } catch (err) {
         Sentry.captureException(err);
         // Put it back where it was so the list matches the server, unless

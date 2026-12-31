@@ -229,6 +229,27 @@ describe('SavedSearches', () => {
       expect(container.querySelector('[role="alert"]')).toBeNull();
     });
 
+    it('does not retry a save into another account after a sign-out', async () => {
+      const {SavedSearchAuthError} = await import('../../../api/saved_searches');
+      let failSave!: (err: Error) => void;
+      const refreshSession = vi.fn().mockResolvedValue('tok-u2-fresh');
+      api.fetchSavedSearches.mockResolvedValue([]);
+      api.createSavedSearch.mockReturnValueOnce(new Promise((_, reject) => (failSave = reject)));
+      await renderWith(nyt, {refreshSession});
+      act(() => byText('Save search')!.click());
+      await act(async () => {
+        container
+          .querySelector('form')!
+          .dispatchEvent(new Event('submit', {bubbles: true, cancelable: true}));
+      });
+      // u1 signs out and u2 signs in before the save's 401 comes back.
+      await renderWith(nyt, {signedIn: false, refreshSession});
+      await renderWith(nyt, {userId: 'u2', refreshSession});
+      await act(async () => failSave(new SavedSearchAuthError()));
+      expect(refreshSession).not.toHaveBeenCalled();
+      expect(api.createSavedSearch).toHaveBeenCalledTimes(1);
+    });
+
     it('asks the player to sign in again when the session cannot be refreshed', async () => {
       const {SavedSearchAuthError} = await import('../../../api/saved_searches');
       const refreshSession = vi.fn().mockResolvedValue(null);
