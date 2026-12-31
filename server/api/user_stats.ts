@@ -9,6 +9,11 @@ import {verifyAccessToken} from '../auth/jwt';
 
 const router = express.Router();
 
+// users.id is a UUID column: anything else makes Postgres throw "invalid input
+// syntax for type uuid", which surfaced as a 500. No such user can exist, so
+// answer 404 without querying.
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /**
  * @openapi
  * /user-stats/{userId}:
@@ -53,6 +58,10 @@ const router = express.Router();
 router.get('/:userId', async (req, res, next) => {
   try {
     const {userId} = req.params;
+    if (!UUID_RE.test(userId)) {
+      res.status(404).json({error: 'User not found'});
+      return;
+    }
 
     const user = await getUserById(userId);
     if (!user) {
